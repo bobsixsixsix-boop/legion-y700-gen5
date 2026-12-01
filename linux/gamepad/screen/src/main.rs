@@ -144,7 +144,7 @@ impl Hidraw {
             if !ours || !fs::canonicalize(&hid).is_ok_and(|r| below(&r, &target)) {
                 continue;
             }
-            if fs::read(hid.join("report_descriptor"))?.starts_with(&[0x06, 0x7a, 0xff]) {
+            if fs::read(hid.join("report_descriptor")).is_ok_and(|d| d.starts_with(&[0x06, 0x7a, 0xff])) {
                 // RUST: no hidraw node (yet) is an error to retry; Python's next() raised StopIteration, which ended the loop
                 let node = fs::read_dir(hid.join("hidraw"))?
                     .flatten()
@@ -265,6 +265,15 @@ impl Buttons {
             if !below(&node, &target) && !clone {
                 continue;
             }
+            // Do not steal a real joystick node tagged Y700_PADKEYS=1 out from under y700-padkeys
+            // (which grabs it and re-emits buttons on its virtual uinput clone). Only checked on real /sys.
+            if !clone && sysfs == Path::new("/sys") {
+                if let Ok(dev) = read(&e.path().join("dev")) {
+                    if fs::read_to_string(format!("/run/udev/data/c{dev}")).is_ok_and(|s| s.contains("E:Y700_PADKEYS=1")) {
+                        continue;
+                    }
+                }
+            }
             match grab(&Path::new("/dev/input").join(&name)) {
                 Ok(f) => {
                     got.0.push(f);
@@ -340,27 +349,35 @@ fn try_wake() -> io::Result<bool> {
         .filter(|n| n.starts_with("wayland-"))
         .collect();
     sockets.sort();
+    // Prefer sockets with a companion .lock file (live compositor) first, trying all candidates
+    // so a stale wayland-0 after a compositor restart does not break display wake.
+    sockets.sort_by_key(|n| (!Path::new(&runtime).join(format!("{n}.lock")).exists(), n.clone()));
     if sockets.is_empty() || !Path::new(&runtime).join("bus").exists() {
         return Ok(false);
     }
-    let in_session = |prog: &[&str]| -> io::Result<Output> {
+    let in_session = |sock: &str, prog: &[&str]| -> io::Result<Output> {
         Command::new("/usr/bin/timeout")
             .arg("5")
             .arg("/usr/sbin/runuser")
             .args(["-u", user.as_str(), "--", "/usr/bin/env"])
             .arg(format!("XDG_RUNTIME_DIR={runtime}"))
-            .arg(format!("WAYLAND_DISPLAY={}", sockets[0]))
+            .arg(format!("WAYLAND_DISPLAY={sock}"))
             .arg(format!("DBUS_SESSION_BUS_ADDRESS=unix:path={runtime}/bus"))
             .args(prog)
             .stdin(Stdio::null())
             .output()
     };
-    in_session(&["/usr/bin/qdbus6", "org.freedesktop.ScreenSaver", "/ScreenSaver", "org.freedesktop.ScreenSaver.SimulateUserActivity"])?;
-    let r = in_session(&["/usr/bin/kscreen-doctor", "--dpms", "on"])?;
-    if !r.status.success() {
-        say(&format!("display wake failed: {}", String::from_utf8_lossy(&r.stderr).trim()));
+    in_session(&sockets[0], &["/usr/bin/qdbus6", "org.freedesktop.ScreenSaver", "/ScreenSaver", "org.freedesktop.ScreenSaver.SimulateUserActivity"])?;
+    let mut last_err = String::new();
+    for sock in &sockets {
+        let r = in_session(sock, &["/usr/bin/kscreen-doctor", "--dpms", "on"])?;
+        if r.status.success() {
+            return Ok(true);
+        }
+        last_err = String::from_utf8_lossy(&r.stderr).trim().to_string();
     }
-    Ok(r.status.success())
+    say(&format!("display wake failed: {last_err}"));
+    Ok(false)
 }
 
 // ---- the guard

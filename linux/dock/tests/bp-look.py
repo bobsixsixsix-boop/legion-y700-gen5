@@ -2,7 +2,7 @@
 # bp-look.py: what batpage.sh checks on its bed screenshots of the battery page (linux/power/battery/DESIGN.md §6
 # 「视觉」 and §8), and where the control centre's battery pill is. batpage-run.sh stages it next to the canned
 # reports and the scenario runs it inside the bed (python3 with numpy and PIL, as bc-look.py in battcap.sh).
-#   bp-look.py page PNG --checks max,margin,seg-right,list-right,pitch,nolist,sel,differs,like
+#   bp-look.py page PNG --checks max,margin,seg-right,list-right,pitch,nolist,sel,round,differs,like
 #                       --frame X,Y,W,H [--client X,Y,W,H] [--area X,Y,W,H] [--sel N] [--differs PNG] [--like PNG]
 #   bp-look.py pill PNG        -> "PILL x0 x1 y0 y1 n" or "PILL none n"
 # page: one line per check, starting with PASS or FAIL (batpage.sh turns each FAIL into SBBED_EXPECT_FAIL), INFO
@@ -23,11 +23,14 @@ INK = 8                     # a channel further than this from BG is ink: the se
 ACCENT = np.array([0x2E, 0x6B, 0xF6], dtype=np.int16)   # the selected segment's fill
 ACCENT_TOL = 16
 PITCH = 76                  # a list row
-SEG_TOL = 4                 # the accent block against its cell: the radius (<= 4 px) eats the corners' columns
+INSET = 4                   # the accent block sits this far inside its cell on every side (Segmented.qml, 11-13)
+SEG_TOL = 2                 # the accent block against its cell less INSET (before 11-13 it filled the cell: fails)
+R_TRACK, R_BLOCK = 18, 14   # the control's corners (11-13, vivo's ladder; before: 4 and 4)
+R_TOL = 2                   # a radius read off a corner's missing pixels (round_of): 4 reads as 3-5, 18 as 17-19
 DIFF_LEVEL = 24             # a pixel "differs" when a channel moved more than this (antialiasing jitter stays under)
 DIFFERS_MIN = 0.002         # --differs: at least this share of the client's pixels changed
 LIKE_MAX = 0.003            # --like: at most this share changed
-CHECKS = ("max", "margin", "seg-right", "list-right", "pitch", "nolist", "sel", "differs", "like")
+CHECKS = ("max", "margin", "seg-right", "list-right", "pitch", "nolist", "sel", "round", "differs", "like")
 
 
 def load(path):
@@ -157,9 +160,50 @@ def accent_box(a, L):
 
 def which_cell(box, L, tol):
     for i in range(3):
-        if abs(box[0] - L.cells[i]) <= tol and abs(box[1] - L.cells[i + 1]) <= tol:
+        if abs(box[0] - L.cells[i] - INSET) <= tol and abs(box[1] - L.cells[i + 1] + INSET) <= tol:
             return i
     return None
+
+
+def round_of(inside):
+    """The radius of a rounded corner from the pixels it leaves out: `inside` is a square boolean crop with the
+    corner at its top left, at least the radius wide. A quarter circle of radius r leaves r * r * (1 - pi / 4) out."""
+    return float(np.sqrt((~inside).sum() / (1 - np.pi / 4)))
+
+
+def round_check(a, L):
+    """The segmented control's shape (Segmented.qml): the track's corners, and the accent block's place in its cell
+    and its corner. In a corner, pixels are taken as the shape's when they are nearer its colour than what is under
+    it (half covered), so the antialiased rim counts half."""
+    y0, y1 = L.seg
+    x0, x1 = L.cells[0], L.cells[3]
+    band = a[y0:y1, x0:x1]
+    n = 24
+    track = np.abs(band - BG).max(axis=-1) > 10            # the track (#262626) or anything on it, not the page
+    rt = (round_of(track[:n, :n]), round_of(track[:n, ::-1][:, :n]))
+    # the block's place by its full pixels (its edges are straight and on whole pixels); half-covered ones would
+    # let in the labels' subpixel fringes, which are as blue as the block's rim
+    hit = np.all(np.abs(band - ACCENT) <= ACCENT_TOL, axis=-1)
+    cols = np.nonzero(hit.sum(axis=0) >= (y1 - y0) // 4)[0]
+    rows = np.nonzero(hit.sum(axis=1) >= 40)[0]
+    out = ["the track's corners read as radius %.1f and %.1f (want %d)" % (rt[0], rt[1], R_TRACK)]
+    ok = all(abs(r - R_TRACK) <= R_TOL for r in rt)
+    if len(cols) == 0 or len(rows) == 0:
+        return False, out[0] + "; no accent block in the control"
+    bx0, bx1, by0, by1 = int(cols.min()), int(cols.max()) + 1, int(rows.min()), int(rows.max()) + 1
+    i = min(range(3), key=lambda j: abs(x0 + bx0 - L.cells[j]))
+    want = (L.cells[i] - x0 + INSET, L.cells[i + 1] - x0 - INSET, INSET, y1 - y0 - INSET)
+    got = (bx0, bx1, by0, by1)
+    ok = ok and all(abs(g - w) <= 1 for g, w in zip(got, want))
+    out.append("the block in cell %d at x %d-%d y %d-%d of the control (want %d-%d, %d-%d: %d px inside its cell)"
+               % (i, bx0, bx1, by0, by1, want[0], want[1], want[2], want[3], INSET))
+    # its corner by half-covered pixels, nearer the block's blue than the track (no label reaches into the corner)
+    m = 20
+    blue = (band[..., 2] > 142) & (band[..., 0] < 110)
+    rb = round_of(blue[by0:by0 + m, bx0:bx0 + m])
+    ok = ok and abs(rb - R_BLOCK) <= R_TOL
+    out.append("its corner reads as radius %.1f (want %d)" % (rb, R_BLOCK))
+    return ok, "; ".join(out)
 
 
 def page(args):
@@ -255,10 +299,13 @@ def page(args):
             if args.sel is None:
                 raise SystemExit("bp-look.py: sel needs --sel N")
             box = accent_box(a, L)
-            want = (L.cells[args.sel], L.cells[args.sel + 1])
+            want = (L.cells[args.sel] + INSET, L.cells[args.sel + 1] - INSET)
             ok = box is not None and abs(box[0] - want[0]) <= SEG_TOL and abs(box[1] - want[1]) <= SEG_TOL
             say(ok, c, "selected block %s, want segment %d at x %d-%d" % (
                 "x %d-%d" % box if box else "none", args.sel, want[0], want[1]))
+        elif c == "round":
+            ok, text = round_check(a, L)
+            say(ok, c, text)
         elif c in ("differs", "like"):
             path = args.differs if c == "differs" else args.like
             if not path:

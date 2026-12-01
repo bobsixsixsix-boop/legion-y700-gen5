@@ -55,10 +55,9 @@ Rectangle {
                 delegate: PBtn {
                     required property string modelData
                     required property int index
-                    u: bar.u; quiet: index !== bar.sel; radius: 10 * bar.u
+                    u: bar.u; quiet: true; selected: index === bar.sel; radius: 10 * bar.u
                     anchors.verticalCenter: parent.verticalCenter
                     width: ct.implicitWidth + 32 * bar.u; height: 52 * bar.u
-                    color: index === bar.sel ? Theme.cardP : "transparent"
                     onTapped: bar.picked(index)
                     Text { id: ct; anchors.centerIn: parent; text: modelData; color: Theme.ink; font.family: Theme.font
                            font.weight: index === bar.sel ? Font.DemiBold : Font.Normal; font.pixelSize: 16 * bar.u }
@@ -68,7 +67,7 @@ Rectangle {
     }
     PBtn {
         visible: bar.showDelete
-        u: bar.u; quiet: true; radius: 10 * bar.u
+        u: bar.u; quiet: true; sound: "del"; repeatOnHold: true; radius: 10 * bar.u
         anchors.right: parent.right; anchors.rightMargin: 6 * bar.u; anchors.verticalCenter: parent.verticalCenter
         width: 60 * bar.u; height: 52 * bar.u
         onTapped: bar.deleted()

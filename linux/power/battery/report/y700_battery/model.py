@@ -44,6 +44,15 @@ XW_LABEL = "#xwayland"
 CLOSED_ID = "app:#closed"
 CLOSED_NAME = "已关闭的程序（认不出）"
 FG_UNKNOWN_PART = "前台未知"
+OTHER_WIFI_PART = "高速网络 / 磁盘传输"
+OTHER_ROOT_PART = "编译与 SSH 任务差额"
+OTHER_OFF_IDLE_PART = "熄屏待机基础差额"
+OTHER_OFF_WAKE_PART = "熄屏后台防深睡差额"
+OTHER_ON_LOAD_PART = "亮屏高负载综合差额"
+OTHER_ON_PERIPH_PART = "屏幕与外设其他差额"
+OTHER_MISC_PART = "其他零散差额"
+OTHER_MAX_PARTS = 8
+_GENERIC_WHO = frozenset({"内核与中断", "其他后台服务", "其他系统服务", CLOSED_NAME})
 STEAM_NOTE = "游戏和 Steam 本身合在一起算，下面按窗口列前台时长。"
 FG_UNKNOWN_NOTE = "有一段时间不知道它在不在前台，那段的用电算在了后台里。"
 E_FULL_FALLBACK_J = 34.0 * 3600     # 续航速查: about 34 Wh
@@ -231,6 +240,8 @@ class _Terms:
     wk_fallback: bool = False
     bl: float = 0.0
     ton: float = 0.0
+    wifi_ovf: float = 0.0         # Wi-Fi mJ clipped by P_wifi_max
+    root_mj: float = 0.0          # CPU mJ from r/* (root SSH/compile) + u/~rest
 
 
 @dataclass(slots=True)
@@ -524,7 +535,7 @@ class _Model:
         if cls is None:
             par = tuple(j for j, p in enumerate(self.u_parents) if key.startswith(p + "/"))
             cls = self._kcls[key] = (key == "/init.scope", key.startswith("s/"),
-                                     key.startswith(("u/", "l/")) and not par, par)
+                                     key.startswith(("u/", "l/", "r/")) and not par, par)
         return cls
 
     def terms(self, boot8: str, i: int) -> _Terms:
@@ -622,7 +633,9 @@ class _Model:
             direct = sum(agg.get(p, 0.0) for p in self.u_parents)
             direct += sum(direct_l)
             p = self.label("u/~rest")
-            add("sys", p, cpu_term("sys", p, agg["/user.slice"] - direct))
+            e_urest = cpu_term("sys", p, agg["/user.slice"] - direct)
+            add("sys", p, e_urest)
+            out.root_mj += e_urest
         for j, par in enumerate(self.u_parents):
             if par not in agg:
                 continue
@@ -647,6 +660,8 @@ class _Model:
                 continue
             item, part = self.item_of(uk, boot8)
             e = cpu_term(item, part, us)
+            if uk[0].startswith("r/"):
+                out.root_mj += e
             if uk in gmap:
                 eng, cyc = gmap[uk]
                 e += f * gpu_mj(c, eng, cyc)
@@ -704,7 +719,11 @@ class _Model:
 
         # Wi-Fi
         if st.pkt:
-            add("wifi", None, f * min(coeff(c, "k_pkt") * st.pkt, coeff(c, "P_wifi_max") * T))
+            raw_w = coeff(c, "k_pkt") * st.pkt
+            cap_w = coeff(c, "P_wifi_max") * T
+            add("wifi", None, f * min(raw_w, cap_w))
+            if raw_w > cap_w:
+                out.wifi_ovf += f * (raw_w - cap_w)
 
         # screen off: wakeups
         if out.off and doff > 0:
@@ -825,6 +844,8 @@ def attribute_detail(rng: Range, inp: Inputs) -> tuple[RangeResult, list[GroupDe
             t.S += w * tt.S
             t.bl += w * tt.bl
             t.ton += w * tt.ton
+            t.wifi_ovf += w * tt.wifi_ovf
+            t.root_mj += w * tt.root_mj
             t.wk_fallback = t.wk_fallback or tt.wk_fallback
             for k, (e, fg) in tt.soft.items():
                 v = t.soft.setdefault(k, [0.0, 0.0])
@@ -892,8 +913,10 @@ def attribute_detail(rng: Range, inp: Inputs) -> tuple[RangeResult, list[GroupDe
             put("floor", sp, t.F * kf / 1000)
             for (iid, part), (e, fg) in t.soft.items():
                 put(iid, sp, e * ks / 1000, fg * ks / 1000, t.off, part)
-            if E > 0:
-                put("other", sp, other * t.e / E / 1000)
+            if E > 0 and other > 0:
+                rem_j = other * t.e / E / 1000
+                for opart, oej in _split_other(M, a, rem_j):
+                    put("other", sp, oej, part=opart)
             for src, attr in ((t.cpu, "cpu"), (t.gpu, "gpu"), (t.wake, "wake")):
                 for iid, v in src.items():
                     it = item(iid)
@@ -963,13 +986,87 @@ def attribute_detail(rng: Range, inp: Inputs) -> tuple[RangeResult, list[GroupDe
                 ie.gpu_s = it.gpu
                 ie.wake_off_n = it.wake
             if kind in ("ui", "sys", "other"):
-                ie.parts = sorted(((p, v) for p, v in it.parts.items() if v > 0),
-                                  key=lambda x: (-x[1], x[0]))
+                parts = sorted(((p, v) for p, v in it.parts.items() if v > 0),
+                               key=lambda x: (-x[1], x[0]))
+                if kind == "other" and len(parts) > OTHER_MAX_PARTS:
+                    parts = _compact_other_parts(parts)
+                ie.parts = parts
             out.append(ie)
         out.sort(key=lambda x: (-x.e_j, x.id))
     res.items = out
     _DETAILS[:] = ([(res, details)] + _DETAILS)[:6]
     return res, details
+
+
+def _split_other(M: _Model, a: _SegAcc, rem_j: float) -> list[tuple[str, float]]:
+    """Attribute a segment's unexplained residual energy (J) to readable causal parts."""
+    if rem_j <= 0:
+        return []
+    t = a.t
+    span = max(1.0, a.seg.b - a.seg.a)
+    e_mw = t.e / span
+    out: list[tuple[str, float]] = []
+    if t.wifi_ovf > 0:
+        ovf = min(rem_j, t.wifi_ovf / 1000.0)
+        if ovf > 0:
+            out.append((OTHER_WIFI_PART, ovf))
+            rem_j -= ovf
+    if rem_j <= 0:
+        return out
+    active_mj = 0.0
+    by_who: dict[str, float] = {}
+    for (iid, part), (ej, _) in t.soft.items():
+        if ej <= 0 or iid in ("wifi", "other"):
+            continue
+        active_mj += ej
+        if iid.startswith("app:"):
+            who = M.meta.get(iid, ("app", iid, None))[1]
+        elif part:
+            who = part
+        else:
+            who = M.meta.get(iid, (iid, iid, None))[1]
+        by_who[who] = by_who.get(who, 0.0) + ej
+    top_who, top_mj = max(by_who.items(), key=lambda x: (x[1], x[0])) if by_who else ("", 0.0)
+    root_frac = t.root_mj / active_mj if active_mj > 0 else 0.0
+    if root_frac >= 0.25 and t.root_mj / span >= 15.0:
+        label = OTHER_ROOT_PART
+    elif t.off:
+        cpu_duty = sum(t.cpu.values()) / span
+        if e_mw < 450.0 and cpu_duty < 0.05:
+            label = OTHER_OFF_IDLE_PART
+        elif top_who and top_mj >= 0.45 * active_mj and top_who not in _GENERIC_WHO:
+            label = f"熄屏防深睡（主要：{top_who}）"
+        else:
+            label = OTHER_OFF_WAKE_PART
+    else:
+        if active_mj / span >= 150.0 or e_mw >= 2600.0:
+            if top_who and top_mj >= 0.40 * active_mj and top_who not in _GENERIC_WHO:
+                label = f"高负载差额（主要：{top_who}）"
+            else:
+                label = OTHER_ON_LOAD_PART
+        else:
+            label = OTHER_ON_PERIPH_PART
+    out.append((label, rem_j))
+    return out
+
+
+def _compact_other_parts(parts: list[tuple[str, float]]) -> list[tuple[str, float]]:
+    """Keep other.parts concise (<= OTHER_MAX_PARTS rows) by folding small tails into 其他零散差额."""
+    keep_n = OTHER_MAX_PARTS - 1
+    kept = list(parts[:keep_n])
+    tail = list(parts[keep_n:])
+    # Always preserve FG_UNKNOWN_PART if it fell into the tail
+    for i, p in enumerate(tail):
+        if p[0] == FG_UNKNOWN_PART:
+            kept[-1], tail[i] = p, kept[-1]
+            break
+    misc = sum(v for _, v in tail)
+    merged: dict[str, float] = {}
+    for k, v in kept:
+        merged[k] = merged.get(k, 0.0) + v
+    if misc > 0:
+        merged[OTHER_MISC_PART] = merged.get(OTHER_MISC_PART, 0.0) + misc
+    return sorted(((k, v) for k, v in merged.items() if v > 0), key=lambda x: (-x[1], x[0]))
 
 
 def _clip(ivs: list[tuple[float, float]], segs: list[tuple[float, float]]) -> list[tuple[float, float]]:

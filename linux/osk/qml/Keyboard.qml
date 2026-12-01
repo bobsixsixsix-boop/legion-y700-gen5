@@ -79,7 +79,9 @@ Item {
     property int emoCat: 0
     property int clipCat: 0
     property bool adjusting: false
+    property bool pullActive: false
     property real pullY: 0                     // band pulled down: the keyboard follows the finger
+    Behavior on pullY { enabled: !kb.pullActive; NumberAnimation { duration: 180; easing.type: Easing.BezierSpline; easing.bezierCurve: [0.23, 1, 0.32, 1, 1, 1] } }
     readonly property bool splitGlassNow: body.splitGlass
     readonly property real splitHalfW: body.half
 
@@ -139,6 +141,7 @@ Item {
             kb: kb
             width: parent.width; height: kb.bandH
             opacity: kb.panel !== "" && kb.panel !== "toolbox" && kb.panel !== "layout" ? 0 : 1
+            Behavior on opacity { NumberAnimation { duration: 150; easing.type: Easing.OutCubic } }
             enabled: opacity === 1
         }
 
@@ -245,7 +248,7 @@ Item {
             }
             Image { anchors.verticalCenter: parent.verticalCenter; width: 30 * kb.u; height: width; sourceSize: Qt.size(64, 64); source: Theme.ic("arrow_left", Theme.accInk, 2.2)
                     opacity: 1 - 0.45 * cursorTip.nudge; transform: Translate { x: -6 * kb.u * cursorTip.nudge } }
-            Text { anchors.verticalCenter: parent.verticalCenter; text: "左右滑动移动光标"; color: Theme.ink; font.family: Theme.font; font.pixelSize: (kb.mode === "split" ? 16 : 18) * kb.u }
+            Text { anchors.verticalCenter: parent.verticalCenter; text: kb.composing ? "左右滑动浏览候选" : "左右滑动移动光标"; color: Theme.ink; font.family: Theme.font; font.pixelSize: (kb.mode === "split" ? 16 : 18) * kb.u }
             Image { anchors.verticalCenter: parent.verticalCenter; width: 30 * kb.u; height: width; sourceSize: Qt.size(64, 64); source: Theme.ic("arrow_right", Theme.accInk, 2.2)
                     opacity: 1 - 0.45 * cursorTip.nudge; transform: Translate { x: 6 * kb.u * cursorTip.nudge } }
         }
@@ -370,9 +373,12 @@ Item {
                 Rectangle {
                     visible: toastBox.action !== ""
                     anchors.verticalCenter: parent.verticalCenter
-                    height: 34 * kb.u; width: aText.implicitWidth + 28 * kb.u; radius: height / 2; color: Qt.rgba(1, 1, 1, .14)
+                    height: 40 * kb.u; width: aText.implicitWidth + 28 * kb.u; radius: height / 2
+                    color: Qt.rgba(1, 1, 1, aTap.pressed ? .26 : .14)
+                    scale: aTap.pressed ? 0.96 : 1
+                    Behavior on scale { NumberAnimation { duration: 140; easing.type: Easing.OutCubic } }
                     Text { id: aText; anchors.centerIn: parent; text: toastBox.action; color: "#8fb0ff"; font.family: Theme.font; font.pixelSize: 15 * kb.u }
-                    TapHandler { gesturePolicy: TapHandler.ReleaseWithinBounds; onTapped: { if (toastBox.fn) toastBox.fn(); toastBox.state = "" } }
+                    TapHandler { id: aTap; margin: 8; gesturePolicy: TapHandler.ReleaseWithinBounds; onTapped: { kb.click("tool"); kb.haptic("B", "key"); if (toastBox.fn) toastBox.fn(); toastBox.state = "" } }
                 }
             }
             Timer { id: toastTimer; onTriggered: toastBox.state = "" }
@@ -381,19 +387,21 @@ Item {
 
     // ---------------- feedback ----------------
     function click(kind) {
-        if (!prefs.soundOn) return
+        if (!prefs.soundOn || prefs.vol <= 0) return
         osk.click(kind === "space" ? 1 : kind === "del" ? 2 : kind === "enter" ? 3 : kind === "tool" ? 4 : kind === "expand" ? 5 : 0)
     }
     // vivo-like levels anchored on the control centre's tick (0x5000 / 18 ms)
     readonly property var vibLevels: [[0, 0], [8, 0x4000], [12, 0x4000], [16, 0x5000], [16, 0x8000], [20, 0xA000]]
     function haptic(side, kind) {
         if (!prefs.vib) return
+        var base = vibLevels[prefs.vib] || [16, 0x5000]
+        var scale = Math.max(0.55, Math.min(1.15, base[1] / 0x7000))
         var ms, mag
-        if (kind === "key") { ms = vibLevels[prefs.vib][0]; mag = vibLevels[prefs.vib][1] }
-        else if (kind === "light") { ms = 8; mag = 0x4000 }
-        else if (kind === "medium") { ms = 20; mag = 0x8000; side = "B" }
-        else { ms = 24; mag = 0xB000; side = "B" }
-        osk.haptic(side, ms, mag)
+        if (kind === "key") { ms = base[0]; mag = base[1] }
+        else if (kind === "light") { ms = 8; mag = Math.round(0x4000 * scale) }
+        else if (kind === "medium") { ms = 18; mag = Math.round(0x7800 * scale); side = "B" }
+        else { ms = 22; mag = Math.round(0x9800 * scale); side = "B" }
+        osk.haptic(side, ms, Math.min(0xFFFF, mag))
     }
     function toast(text, action, ms, fn) {
         toastBox.text = text; toastBox.action = action || ""; toastBox.fn = fn || null
@@ -668,6 +676,19 @@ Item {
         adjust.cancel()
         keys.abortAll()
         osk.hideKeyboard()
+    }
+    Connections {
+        target: osk
+        function onShownChanged() {
+            if (osk.shown) return
+            if (kb.panel !== "") kb.closePanel()
+            adjust.cancel()
+            keys.abortAll()
+            kb.talking = false
+            kb.pttTarget = ""
+            kb.shiftHeld = 0
+            kb.pullY = 0
+        }
     }
     function startAdjust() { closePanel(); adjust.start() }
     DebugHook { kb: kb }                // test hook, see DebugHook.qml

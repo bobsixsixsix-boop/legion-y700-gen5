@@ -392,6 +392,7 @@ class LiveBattery:
     charge_full_uah: Optional[int] = None
     charge_full_design_uah: Optional[int] = None
     cycles: Optional[int] = None
+    state_of_health: Optional[int] = None
     model_name: Optional[str] = None
 
 

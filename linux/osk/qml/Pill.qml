@@ -32,7 +32,7 @@ Rectangle {
         topRightRadius: p.frac >= 0.995 ? p.radius : 0; bottomRightRadius: topRightRadius
         color: Theme.pillFill
         border.width: Theme.light ? 1 : 0; border.color: Qt.rgba(0, 0, 0, .06)
-        Behavior on width { enabled: !ma.pressed; NumberAnimation { duration: 120; easing.type: Easing.OutCubic } }
+        Behavior on width { enabled: !ma.dragging; NumberAnimation { duration: 120; easing.type: Easing.OutCubic } }
     }
     Rectangle {
         x: 8 * p.u; y: 8 * p.u; width: 44 * p.u; height: width; radius: width / 2
@@ -54,9 +54,15 @@ Rectangle {
         id: ma
         anchors.fill: parent
         preventStealing: true
-        function at(x) { return Math.round(Math.max(0, Math.min(1, x / width)) * p.max) }
-        onPressed: (e) => { var v = at(e.x); if (v !== p.value) p.moved(v) }
-        onPositionChanged: (e) => { var v = at(e.x); if (v !== p.value) p.moved(v) }
+        property bool dragging: false
+        function at(x) {
+            var lo = 60 * p.u, span = Math.max(1, width - 130 * p.u)
+            return Math.round(Math.max(0, Math.min(1, (x - lo) / span)) * p.max)
+        }
+        onPressed: (e) => { dragging = false; var v = at(e.x); if (v !== p.value) p.moved(v) }
+        onPositionChanged: (e) => { dragging = true; var v = at(e.x); if (v !== p.value) p.moved(v) }
+        onReleased: dragging = false
+        onCanceled: dragging = false
     }
     Keys.onLeftPressed: if (value > 0) moved(value - 1)
     Keys.onRightPressed: if (value < max) moved(value + 1)

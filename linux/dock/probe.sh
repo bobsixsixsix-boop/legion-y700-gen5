@@ -1,7 +1,7 @@
 #!/bin/bash
 # 只读探测：dock 改造前看清平板上面板、Plasma 版本、可用的 dock 包。root 跑。
 # 用法：bash probe.sh [截图输出路径]
-U=user
+U=$(getent passwd 1000 | cut -d: -f1)
 RUN="sudo -u $U env XDG_RUNTIME_DIR=/run/user/1000 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus WAYLAND_DISPLAY=wayland-0"
 H=/home/$U
 

@@ -19,6 +19,11 @@ RUN="sudo -u $U env XDG_RUNTIME_DIR=/run/user/1000 DBUS_SESSION_BUS_ADDRESS=unix
 since=$(date '+%Y-%m-%d %H:%M:%S')
 FX=/usr/lib/aarch64-linux-gnu/qt6/plugins/kwin/effects/plugins/y700_stagecorners.so
 # unload first: loadScript refuses a name that is loaded, so reconfigure would keep the old build
+if [ "${1:-}" = "--remove" ]; then
+    # exit Stage Manager first so staged/minimized windows restore their geometry before the script unloads
+    $RUN busctl --user call org.kde.kglobalaccel /component/kwin org.kde.kglobalaccel.Component invokeShortcut s y700-stage-off >/dev/null 2>&1 || true
+    sleep 0.3
+fi
 $RUN busctl --user call org.kde.KWin /Scripting org.kde.kwin.Scripting unloadScript s y700-stage >/dev/null 2>&1 || true
 if [ "${1:-}" = "--remove" ]; then
     rm -rf "$DST"

@@ -22,7 +22,7 @@
 set -eu
 U=user; H=/home/$U; APPS=$H/.local/share/applications
 SYS=/usr/share/applications/chatgpt.desktop
-FLAGS='--ozone-platform=wayland --enable-wayland-ime --wayland-text-input-version=3'
+FLAGS='--ozone-platform=wayland --enable-wayland-ime --wayland-text-input-version=3 --enable-features=WaylandExternalBeginFrameSource'
 RUN="sudo -u $U env XDG_RUNTIME_DIR=/run/user/1000 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus WAYLAND_DISPLAY=wayland-0 HOME=$H"
 RULE=y700-chatgpt-max
 kwrule() { $RUN kwriteconfig6 --file kwinrulesrc --group "$1" --key "$2" "$3"; }

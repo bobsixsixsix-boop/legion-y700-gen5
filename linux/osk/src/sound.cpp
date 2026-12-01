@@ -104,7 +104,10 @@ Sound::Sound(QObject *parent) : QObject(parent)
     m_hook->events.process = onProcess;
     m_hook->events.state_changed = onState;
 
-    if (!connectStream()) qWarning() << "sound: no PipeWire stream (will retry)";
+    if (!connectStream()) {
+        qWarning() << "sound: no PipeWire stream (will retry)";
+        QTimer::singleShot(2000, this, [this] { streamFailed(); });
+    }
     pw_thread_loop_start(m_loop);
 }
 

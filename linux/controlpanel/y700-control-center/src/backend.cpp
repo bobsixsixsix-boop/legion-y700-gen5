@@ -52,6 +52,10 @@ static const char *STATUS_CMD =
     " echo ===REC; pw-cli ls Node 2>/dev/null | grep -c 'media.class = \"Stream/Input/Video\"';"
     " echo ===AB; systemctl --user is-active y700-autobright.service 2>/dev/null;"
     " echo ===STAGE; kreadconfig6 --file kwinrc --group Script-y700-stage --key Active 2>/dev/null;"
+    " echo ===RD; systemctl is-active rustdesk.service 2>/dev/null;"
+    " echo ===DND; busctl --user get-property org.freedesktop.Notifications /org/freedesktop/Notifications org.freedesktop.Notifications Inhibited 2>/dev/null;"
+    " echo ===NL; busctl --user get-property org.kde.KWin /org/kde/KWin/NightLight org.kde.KWin.NightLight enabled 2>/dev/null;"
+    " echo ===DT2W; /usr/local/bin/y700-dt2w status 2>/dev/null;"
     " echo ===TSBIN; command -v tailscale 2>/dev/null";     // last: section("TS") finds the first ===TS
 
 Backend::Backend(QObject *parent) : QObject(parent)
@@ -86,7 +90,33 @@ Backend::Backend(QObject *parent) : QObject(parent)
     openHaptics();
     auto *nw = new QDBusServiceWatcher("org.freedesktop.Notifications", QDBusConnection::sessionBus(),
                                        QDBusServiceWatcher::WatchForOwnerChange, this);
-    connect(nw, &QDBusServiceWatcher::serviceOwnerChanged, this, [this] { ++m_notifyGen; Q_EMIT notifyGenChanged(); });
+    connect(nw, &QDBusServiceWatcher::serviceOwnerChanged, this,
+            [this](const QString &, const QString &, const QString &newOwner) {
+                ++m_notifyGen;
+                Q_EMIT notifyGenChanged();
+                if (!newOwner.isEmpty())
+                    QTimer::singleShot(300, this, [this] { registerNotificationWatcher(0); });
+            });
+}
+
+void Backend::registerNotificationWatcher(int attempt)
+{
+    // libnotificationmanager's WatchedNotificationsModel allocates its Private QObject with parent=nullptr
+    // and never deletes it in ~WatchedNotificationsModel(). Destroying and recreating the model leaks the
+    // old Private still registered on /NotificationWatcher with a dangling q pointer -> SIGSEGV/SIGBUS on
+    // the next Notify. Keep a single model for the process lifetime and re-register as watcher directly.
+    QDBusMessage m = QDBusMessage::createMethodCall(
+        QStringLiteral("org.freedesktop.Notifications"),
+        QStringLiteral("/org/freedesktop/Notifications"),
+        QStringLiteral("org.kde.NotificationManager"),
+        QStringLiteral("RegisterWatcher"));
+    auto *w = new QDBusPendingCallWatcher(QDBusConnection::sessionBus().asyncCall(m, 2000), this);
+    connect(w, &QDBusPendingCallWatcher::finished, this, [this, attempt](QDBusPendingCallWatcher *w) {
+        const bool err = w->isError();
+        w->deleteLater();
+        if (err && attempt < 3)
+            QTimer::singleShot(1000, this, [this, next = attempt + 1] { registerNotificationWatcher(next); });
+    });
 }
 
 Backend::~Backend()
@@ -186,13 +216,23 @@ void Backend::setBlur(int x, int y, int w, int h, int radius)
 {
     const QRect r(x, y, w, h);
     if (r == m_blurRect && radius == m_blurRadius) return;
+    // Y700_CC_TRACE: where the curtain is, every time QML moves it by a pixel (linux/dock/tests/motion.sh reads its
+    // way down and up off these). Not through trace(): that one counts the buffer swaps between its own lines
+    if (m_trace && r != m_blurRect)
+        fprintf(stderr, "cc-sheet t=%.2f y=%d h=%d\n", double(quint64(nowUs()) % 4294967296ULL) / 1000.0, y, h);
     m_blurRect = r; m_blurRadius = radius;
-    if (radius <= 0) m_blurRegion = QRegion(r);
-    else {
+    QRegion region(r);
+    if (radius > 0) {
         QPainterPath path;
         path.addRoundedRect(QRectF(r), radius, radius);
-        m_blurRegion = QRegion(path.toFillPolygon().toPolygon());
+        region = QRegion(path.toFillPolygon().toPolygon());
     }
+    // the first frames of a pull and the last of a close, only a few px of the curtain inside the window: no blur
+    // rather than one KWin cannot build its textures for (wlblur.h blurFit, 11-13). Those frames all get the same
+    // unset, handed over once
+    region = blurFit(region, m_win);
+    if (region == m_blurRegion) return;
+    m_blurRegion = region;
     m_blurDirty = true;
     // a change without a repaint behind it still gets a frame (QQuickWindow::update: WlBlurWindow::setRegion says why)
     if (!m_win) return;
@@ -296,6 +336,7 @@ void Backend::back(const QString &resourceClass, bool fullScreen)
         fprintf(stderr, "back: %s\n", qPrintable(err));
         return;
     }
+    haptic();
     fprintf(stderr, "back: %s%s -> %s\n", qPrintable(resourceClass), fullScreen ? " (fullscreen)" : "",
             keys == QList<int>{KEY_ESC} ? "Esc" : keys == QList<int>{KEY_BACK} ? "XF86Back" : "Alt+Left");
 }
@@ -385,6 +426,7 @@ void Backend::parseStatus(const QString &out)
     if (!j.isEmpty()) {
         const QJsonObject bat = j.value("Battery").toObject();
         st["bypass"] = bat.value("Bypass").toBool();
+        st["chargeLimit"] = bat.value("ChargeLimit").toInt(100);
         st["battery"] = bat.value("Capacity").toInt(-1);
         // ⚡ = on the charger, as the status bar's battery reads it (UPower charging / full / pending-charge = the
         // battery's Charging / Full / Not charging: held at the limit and bypass included). The USB input current
@@ -400,7 +442,18 @@ void Backend::parseStatus(const QString &out)
     }
     const QString hud = section("HUD");                 // off | full | mini (y700-hud-toggle status)
     st["hud"] = (hud == "full" || hud == "mini") ? hud : QStringLiteral("off");
-    st["rotLocked"] = section("ROT").contains(" never");
+    bool rotLocked = false;
+    const QStringList rotLines = section("ROT").split('\n', Qt::SkipEmptyParts);
+    bool foundPanel = false;
+    for (const QString &l : rotLines) {
+        if (l.startsWith(QLatin1String("DSI-")) || l.startsWith(QLatin1String("eDP-"))) {
+            rotLocked = l.contains(QLatin1String(" never"));
+            foundPanel = true;
+            break;
+        }
+    }
+    if (!foundPanel) rotLocked = section("ROT").contains(QLatin1String(" never"));
+    st["rotLocked"] = rotLocked;
     const QStringList wifi = section("WIFI").split('\n');
     st["wifi"] = !wifi.isEmpty() && wifi.first() == "enabled";
     QString ssid;
@@ -412,6 +465,15 @@ void Backend::parseStatus(const QString &out)
     st["autobright"] = ab == "active" || ab == "activating";
     // Stage Manager (linux/stage): what y700-stage reads when it loads and the tile writes before the shortcut
     st["stage"] = section("STAGE") == "true";
+    const QString rd = section("RD");
+    st["rustdesk"] = rd == "active" || rd == "activating";
+    st["dnd"] = section("DND").contains("true");
+    st["nightLight"] = section("NL").contains("true");
+    {
+        const QString dt2w = section("DT2W");
+        st["dt2w"] = dt2w == "on";
+        st["dt2wSupported"] = dt2w == "on" || dt2w == "off";
+    }
     const QString vol = section("VOL");           // "Volume: 0.40 [MUTED]"
     const QRegularExpressionMatch m = QRegularExpression("Volume: ([0-9.]+)").match(vol);
     st["volume"] = m.hasMatch() ? m.captured(1).toDouble() : 0.0;
@@ -436,8 +498,10 @@ void Backend::parseStatus(const QString &out)
     // running/queued: the pipeline may have sampled the old hardware state. This comes AFTER every field
     // is parsed (the Tailscale state was once assigned after this loop and undid the protection).
     static const QMap<QString, QString> keyOf = {{"wifi", "wifi"}, {"bt", "bt"}, {"rot", "rotLocked"}, {"hud", "hud"},
-                                                 {"bypass", "bypass"}, {"torch", "torch"}, {"profile", "profile"}, {"hz", "hz"}, {"ts", "ts"},
-                                                 {"autobright", "autobright"}, {"stage", "stage"}};
+                                                 {"bypass", "bypass"}, {"chargelimit", "chargeLimit"}, {"torch", "torch"}, {"profile", "profile"}, {"hz", "hz"}, {"ts", "ts"},
+                                                 {"autobright", "autobright"}, {"stage", "stage"},
+                                                 {"sg", "sg"}, {"sgmode", "sgMode"}, {"rustdesk", "rustdesk"},
+                                                 {"dnd", "dnd"}, {"nightlight", "nightLight"}, {"dt2w", "dt2w"}};
     for (auto it = keyOf.cbegin(); it != keyOf.cend(); ++it) {
         const qint64 last = m_lastAction.value(it.key(), 0);
         if (m_running.contains(it.key()) || m_queued.contains(it.key()) || last >= m_queryStart || now - last < 1500)
@@ -646,9 +710,10 @@ void Backend::startAction(const QString &name, const QString &cmd)
         if (!ok) {
             // say so, and drop the optimistic value at once instead of letting it flip back silently
             static const QMap<QString, QString> label = {{"wifi", "Wi‑Fi"}, {"bt", "蓝牙"}, {"rot", "旋转锁定"}, {"hud", "性能浮层"},
-                {"bypass", "旁路供电"}, {"torch", "手电筒"}, {"profile", "性能模式"}, {"hz", "刷新率"}, {"android", "切换到 Android"},
+                {"bypass", "旁路供电"}, {"chargelimit", "充电上限"}, {"torch", "手电筒"}, {"profile", "性能模式"}, {"hz", "刷新率"}, {"android", "切换到 Android"},
                 {"power", "电源操作"}, {"wifi-connect", "连接 Wi‑Fi"}, {"bt-dev", "蓝牙设备"}, {"ts", "Tailscale"}, {"autobright", "自动亮度"},
-                {"stage", "台前调度"}};
+                {"stage", "台前调度"}, {"rustdesk", "远程桌面"},
+                {"dnd", "勿扰模式"}, {"nightlight", "护眼色温"}, {"dt2w", "双击亮屏"}};
             err = err.section('\n', -1).left(80);
             showToast(label.value(name, name) + QStringLiteral("失败") + (err.isEmpty() ? QString() : QStringLiteral("：") + err));
             m_lastAction[name] = 0;
@@ -832,8 +897,10 @@ void Backend::mediaControl(const QString &method)
 {
     const QString service = m_media.value("service").toString();
     if (service.isEmpty()) return;
-    QDBusInterface player(service, "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player");
-    player.call(QDBus::NoBlock, method);
+    QDBusMessage msg = QDBusMessage::createMethodCall(
+        service, QStringLiteral("/org/mpris/MediaPlayer2"),
+        QStringLiteral("org.mpris.MediaPlayer2.Player"), method);
+    QDBusConnection::sessionBus().send(msg);
     QTimer::singleShot(400, this, &Backend::pollMedia);
 }
 
@@ -856,11 +923,13 @@ void Backend::scanWifi()
 {
     // rescan first (takes ~2 s), then list; known = a saved profile whose 802-11-wireless.ssid matches
     // (profile NAMEs can differ from the SSID), connected later by UUID
+    const int gen = ++m_wifiScanGen;
     if (!m_scanning) { m_scanning = true; Q_EMIT scanningChanged(); }
     runCapture("nmcli dev wifi rescan >/dev/null 2>&1; sleep 2; nmcli -t -f IN-USE,SSID,SIGNAL,SECURITY dev wifi list 2>/dev/null; echo ===KNOWN;"
                " nmcli -t -f UUID,TYPE connection show 2>/dev/null | grep ':802-11-wireless$' | cut -d: -f1 |"
                " while read u; do printf '%s:%s\\n' \"$u\" \"$(nmcli -g 802-11-wireless.ssid connection show \"$u\" 2>/dev/null)\"; done",
-               [this](const QString &out) {
+               [this, gen](const QString &out) {
+        if (gen != m_wifiScanGen) return;
         const QStringList parts = out.split("===KNOWN");
         QHash<QString, QString> known;      // ssid -> uuid
         if (parts.size() > 1) for (const QString &l : parts[1].split('\n')) {

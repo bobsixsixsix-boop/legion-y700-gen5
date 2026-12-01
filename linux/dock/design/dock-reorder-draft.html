@@ -1,0 +1,541 @@
+<title>Gen5 Dock 拖动排序</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<!-- Interactive draft of the dock's drag reorder for Gen5 (2026-11-13, waiting for the go-ahead before Dock.qml changes).
+     A body fragment (the Artifact skeleton and ../../../ y700 design/check serve.py both wrap it); assets.js beside it
+     gives the wallpaper, and real icons when build-assets.py was run on PNGs (the committed placeholders are replaced
+     by coloured letter tiles here, so the order can be followed). Geometry and press motion: ../rom-report.md;
+     drag numbers: the table on the page (vivo OriginOS 6 launcher, names and numbers only). -->
+<style>
+/* Layout: one column. The live dock (a 1:1 crop of the bottom of Gen5's landscape screen) first, its switches
+   under it, then the numbers, the open questions and what is left out. */
+:root {
+  --bg: #eef0f4; --surface: #ffffff; --ink: #1a1d23; --muted: #5d6470; --line: #d9dde4;
+  --accent: #2e6bf6; --accent-ink: #ffffff; --chip: #e3e7ee;
+  --font: "HarmonyOS Sans SC", "MiSans", "Noto Sans SC", "Noto Sans CJK SC", "PingFang SC", "Microsoft YaHei UI", system-ui, sans-serif;
+  --mono: "Cascadia Mono", "JetBrains Mono", ui-monospace, Consolas, monospace;
+  /* the dock's own curves (Dock.qml / DockButton.qml) and the drop curve (1-(1-t)^3) */
+  --press-down: cubic-bezier(.25,.45,.30,1); --press-up: cubic-bezier(.25,.45,.35,1);
+  --move: cubic-bezier(.25,.10,.25,1); --drop: cubic-bezier(.215,.61,.355,1); --ease-out: cubic-bezier(.23,1,.32,1);
+  --s: 1;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) { --bg: #0f1115; --surface: #181b21; --ink: #e8eaef; --muted: #9aa1ad; --line: #2a2f37;
+    --accent: #5b8cff; --accent-ink: #0b0d12; --chip: #232831; color-scheme: dark; }
+}
+:root[data-theme="dark"] { --bg: #0f1115; --surface: #181b21; --ink: #e8eaef; --muted: #9aa1ad; --line: #2a2f37;
+  --accent: #5b8cff; --accent-ink: #0b0d12; --chip: #232831; color-scheme: dark; }
+body { background: var(--bg); color: var(--ink); font-family: var(--font); font-size: 15px; line-height: 1.6; }
+.wrap { max-width: 1180px; margin: 0 auto; padding-left: max(16px, env(safe-area-inset-left, 0px));
+  padding-right: max(16px, env(safe-area-inset-right, 0px)); padding-block: 28px 56px; display: grid; gap: 28px; }
+header { display: grid; gap: 6px; }
+h1 { font-size: 26px; line-height: 1.25; margin: 0; letter-spacing: .01em; text-wrap: balance; }
+h2 { font-size: 18px; margin: 0 0 10px; text-wrap: balance; }
+.sub { color: var(--muted); margin: 0; }
+.lede { margin: 0; max-width: 62em; }
+section { min-width: 0; }
+.card { background: var(--surface); border: 1px solid var(--line); border-radius: 16px; padding: 18px; display: grid; gap: 14px; min-width: 0; }
+.note { color: var(--muted); font-size: 13.5px; margin: 0; }
+#rmNote { border-left: 3px solid var(--accent); padding-left: 10px; }
+
+/* ---------- controls */
+.bar { display: flex; flex-wrap: wrap; gap: 10px 18px; align-items: center; }
+.seg { display: inline-flex; background: var(--chip); border-radius: 12px; padding: 3px; gap: 3px; }
+.seg button, .chip, .act { font: inherit; font-size: 14px; border: 0; cursor: pointer; color: var(--ink); }
+.seg button { background: transparent; border-radius: 9px; padding: 7px 14px; transition: background-color 160ms ease, color 160ms ease; }
+.seg button[aria-pressed="true"] { background: var(--accent); color: var(--accent-ink); }
+.chips { display: flex; flex-wrap: wrap; gap: 8px; }
+.chip { background: var(--chip); border-radius: 999px; padding: 6px 13px 6px 11px; display: inline-flex; gap: 7px; align-items: center;
+  transition: background-color 160ms ease, color 160ms ease, opacity 160ms ease, transform 160ms ease-out; }
+.chip::before { content: ""; width: 9px; height: 9px; border-radius: 50%; box-shadow: inset 0 0 0 1.5px var(--muted); transition: background-color 160ms ease, box-shadow 160ms ease; }
+.chip[aria-pressed="true"] { background: color-mix(in srgb, var(--accent) 16%, var(--chip)); }
+.chip[aria-pressed="true"]::before { background: var(--accent); box-shadow: none; }
+.chip:disabled { opacity: .42; cursor: default; }
+.act { background: transparent; color: var(--accent); padding: 6px 4px; transition: transform 160ms ease-out; }
+.seg button:active, .chip:not(:disabled):active, .act:active { transform: scale(.97); }
+button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+/* ---------- the tablet crop: 1100 x 340 logical px of the bottom of the 1600 x 1002 landscape screen, 1:1 at most */
+#view { position: relative; width: 100%; max-width: 1100px; aspect-ratio: 1100 / 340; margin-inline: auto; overflow: hidden;
+  border-radius: 14px; background: #1b1d26; touch-action: none; user-select: none; -webkit-user-select: none; }
+#stage { position: absolute; left: 0; top: 0; width: 1100px; height: 340px; transform-origin: 0 0; color: #fff; }
+#wall { position: absolute; inset: 0; background-size: cover; background-position: center bottom; }
+.tip { position: absolute; left: 22px; top: 16px; font-size: 15px; opacity: .82; text-shadow: 0 1px 2px rgba(0,0,0,.5); pointer-events: none; }
+.scale { position: absolute; right: 22px; top: 16px; font: 13px/1.4 var(--mono); opacity: .6; text-shadow: 0 1px 2px rgba(0,0,0,.5); pointer-events: none; }
+
+/* dock: icon 60, padding 16, gap 20, height 92, 18 above the edge, radius 30, divider 2 x 22 (rom-report.md) */
+#dock { position: absolute; left: 0; top: 230px; height: 92px; width: 834px; transform: translateX(133px);
+  transition-property: transform, width; transition-timing-function: var(--move); transition-duration: 250ms; }
+#dock .bg { position: absolute; inset: 0; border-radius: 30px; overflow: hidden;
+  -webkit-backdrop-filter: blur(22px) saturate(1.45); backdrop-filter: blur(22px) saturate(1.45); background: rgba(236,236,236,.13);
+  box-shadow: inset 0 0 0 1px rgba(255,255,255,.13), inset 0 1px 0 rgba(255,255,255,.30); }
+#dock .bg::after { content: ""; position: absolute; inset: 0; background: rgba(10,10,12,.20); }
+#dock .bg::before { content: ""; position: absolute; inset: 0; z-index: 1;
+  background: linear-gradient(180deg, rgba(255,255,255,.12), rgba(255,255,255,0) 46%),
+              linear-gradient(112deg, rgba(255,255,255,0) 28%, rgba(255,255,255,.07) 42%, rgba(255,255,255,0) 56%); }
+/* OS7 「点触光感」: light from the finger */
+#dock .glow { position: absolute; width: 240px; height: 240px; margin: -120px 0 0 -120px; border-radius: 50%; z-index: 2; pointer-events: none;
+  background: radial-gradient(closest-side, rgba(255,255,255,.24), rgba(255,255,255,.06) 60%, rgba(255,255,255,0));
+  opacity: 0; transform: scale(.4); transition: opacity 300ms ease, transform 300ms var(--ease-out); }
+#dock .glow.on { opacity: 1; transform: scale(1); transition: opacity 80ms ease, transform 360ms var(--ease-out); }
+.it { position: absolute; left: 0; top: 16px; width: 60px; height: 60px; z-index: 3; cursor: pointer;
+  transition-property: transform, opacity; transition-timing-function: var(--move); transition-duration: 200ms, 250ms; }
+.it .ic { width: 60px; height: 60px; scale: 1; transition: scale calc(250ms * var(--s)) var(--press-up); }
+.it.pressed .ic { scale: .9; transition: scale calc(200ms * var(--s)) var(--press-down); }
+.it.enter { opacity: 0; }
+.it.enter .ic { scale: .6; transition: none; }
+.it.gone { opacity: 0; pointer-events: none; }
+.it.lifted { opacity: 0 !important; transition: none !important; pointer-events: none; }
+.ic img { width: 100%; height: 100%; display: block; pointer-events: none; -webkit-user-drag: none; }
+.it .dot { position: absolute; left: 27px; top: 65px; width: 6px; height: 6px; border-radius: 3px; background: #fff; opacity: 0;
+  transition: opacity calc(250ms * var(--s)) var(--move); }
+.it.running .dot { opacity: 1; }
+.it.running.nodot .dot { opacity: 0; transition: none; }
+.drawer .ic { border-radius: 15px; background: rgba(255,255,255,.16); display: grid; grid-template-columns: repeat(3, 8px); gap: 7px; place-content: center; }
+.drawer .ic i { width: 8px; height: 8px; border-radius: 4px; background: rgba(255,255,255,.88); }
+.dv { position: absolute; left: 0; top: 35px; width: 2px; height: 22px; border-radius: 1px; background: rgba(255,255,255,.6); z-index: 3;
+  transition-property: transform, opacity; transition-timing-function: var(--move); transition-duration: 200ms, 200ms; }
+.dv.gone { opacity: 0; }
+
+/* the lifted icon: its own layer above everything, its slot in the dock left empty */
+#ghost { position: absolute; left: 0; top: 0; width: 60px; height: 60px; z-index: 8; pointer-events: none; translate: 0 0; scale: 1; }
+#ghost[hidden] { display: none; }
+#ghost .sh { position: absolute; inset: 5px; border-radius: 18px; background: rgba(0,0,0,.5); filter: blur(12px); translate: 0 12px; opacity: 0; }
+#ghost .ic { position: relative; width: 60px; height: 60px; }
+#ghost .lbl { position: absolute; left: 50%; bottom: 76px; translate: -50% 0; white-space: nowrap; font-size: 14px; padding: 5px 11px;
+  border-radius: 999px; background: rgba(20,22,28,.74); color: #fff; opacity: 0; transition: opacity 150ms ease; }
+#ghost.out .lbl { opacity: 1; }
+#toast { position: absolute; left: 50%; top: 52px; translate: -50% -8px; z-index: 9; opacity: 0; pointer-events: none;
+  display: flex; gap: 16px; align-items: center; padding: 10px 18px; border-radius: 999px; font-size: 15px; white-space: nowrap;
+  background: rgba(24,26,32,.80); -webkit-backdrop-filter: blur(20px); backdrop-filter: blur(20px); color: #fff;
+  transition: opacity 200ms ease, translate 200ms var(--ease-out); }
+#toast.show { opacity: 1; translate: -50% 0; pointer-events: auto; }
+#toast button { font: inherit; color: #9dbaff; background: none; border: 0; padding: 0; cursor: pointer; }
+#toast button[hidden] { display: none; }
+.rm .it .ic, .rm .it.pressed .ic { transition-duration: 0ms; }
+
+/* ---------- tables and lists */
+.tbl + .note { margin-top: 8px; }
+.scale[hidden] { display: none; }
+.tbl { overflow-x: auto; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); }
+table { border-collapse: collapse; width: 100%; min-width: 760px; font-size: 14px; }
+th, td { text-align: left; vertical-align: top; padding: 10px 14px; border-bottom: 1px solid var(--line); }
+tr:last-child td { border-bottom: 0; }
+th { font-size: 13px; color: var(--muted); font-weight: 600; letter-spacing: .02em; }
+td:first-child { white-space: nowrap; font-weight: 600; }
+td.src { color: var(--muted); font-size: 13px; }
+.num { font-family: var(--mono); font-size: 13px; font-variant-numeric: tabular-nums; }
+.cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 20px; }
+ol, ul { margin: 0; padding-left: 1.3em; display: grid; gap: 8px; }
+li { max-width: 62em; }
+li b { font-weight: 600; }
+</style>
+
+<main class="wrap">
+  <header>
+    <h1>Gen5 Dock 拖动排序</h1>
+    <p class="sub">可交互稿 · 2026-11-13 · 你点头后才改 Dock.qml</p>
+    <p class="lede">长按 Dock 里的图标 0.5 秒拿起，拖到想要的位置松手。拿起、让位、落位的时长和曲线照 vivo OriginOS 6 平板启动器的数字；下面能切到现在的版本（wuji 那边搬来的）对比。</p>
+  </header>
+
+  <section class="card" aria-label="试拖">
+    <div class="bar">
+      <div class="seg" id="mode" role="group" aria-label="版本">
+        <button type="button" id="modeVivo" data-v="vivo" aria-pressed="true">新稿（照 vivo）</button>
+        <button type="button" id="modeNow" data-v="now" aria-pressed="false">现在的版本</button>
+      </div>
+      <div class="chips">
+        <button type="button" class="chip" id="optDip" data-o="dip" aria-pressed="false">拿起时先缩一下</button>
+        <button type="button" class="chip" id="optRecent" data-o="recentPin" aria-pressed="false">近期应用拖进左边 = 固定</button>
+        <button type="button" class="chip" id="optOut" data-o="dragOut" aria-pressed="false">往上拖出 = 移出 Dock</button>
+        <button type="button" class="chip" id="optSlow" data-o="slow" aria-pressed="false">慢放 ×4</button>
+        <button type="button" class="chip" id="optReduce" data-o="reduce" aria-pressed="false">系统关了动画时</button>
+      </div>
+      <button type="button" class="act" id="reset">恢复原来的顺序</button>
+    </div>
+    <div id="view">
+      <div id="stage">
+        <div id="wall"></div>
+        <div class="tip">长按图标 0.5 秒拿起 → 拖 → 松手</div>
+        <div class="scale">Gen5 横屏底部 · 1:1 逻辑像素</div>
+        <div id="dock"><div class="bg"><div class="glow"></div></div></div>
+        <div id="ghost" hidden><div class="sh"></div><div class="ic"><img alt=""></div><div class="lbl">松手移出 Dock</div></div>
+        <div id="toast" role="status"><span class="t"></span><button type="button" id="undo" hidden>撤销</button></div>
+      </div>
+    </div>
+    <p class="note">在平板上打开是实物大小；电脑上按窗口缩放。点按图标只会弹一句提示，稿子里不真的打开应用。分隔线右边是最近用过、没固定的应用（最多 3 个）。</p>
+    <p class="note" id="rmNote" hidden>你的系统开着「减少动态」。这页是看动效的，所以默认照常放动画；点「系统关了动画时」看 Gen5 关掉动画后的样子。</p>
+  </section>
+
+  <section>
+    <h2>这一版怎么动</h2>
+    <div class="tbl">
+      <table>
+        <thead><tr><th>阶段</th><th>新稿（照 vivo）</th><th>现在的版本</th><th>数字从哪来</th></tr></thead>
+        <tbody>
+          <tr><td>按下</td><td>缩到 <span class="num">0.90</span>：按下 <span class="num">200 ms (.25,.45,.30,1)</span>，抬起 <span class="num">250 ms (.25,.45,.35,1)</span></td><td>同左</td><td class="src">Dock 现有参数（rom-report.md）</td></tr>
+          <tr><td>拿起</td><td>长按 <span class="num">0.5 s</span>。原位留空，跟手的影像从 <span class="num">0.90</span> 放大到 <span class="num">1.10</span>，<span class="num">400 ms (.25,.10,.25,1)</span>，同时浮起一层阴影</td><td>图标本身放大到 <span class="num">1.12</span>，<span class="num">250 ms (.25,.45,.35,1)</span>；手指还按在图标上，按压的 0.90 叠在上面，看上去只有约 <span class="num">1.01</span>；没有阴影</td><td class="src">vivo 拖动影像：放大量 = 2 − 按下的缩放，400 ms；阴影高度 30 dp。「约 1.01」是照现在的代码推算的，没在真机看</td></tr>
+          <tr><td>跟手</td><td>上下左右都跟</td><td>只跟左右</td><td class="src">vivo</td></tr>
+          <tr><td>让位</td><td>空位跟着手指走，旁边的图标平移一格 <span class="num">80 px</span>，<span class="num">200 ms (.25,.10,.25,1)</span>；越过两格中线 <span class="num">12 px</span> 才换位，手指停在中线上不来回跳</td><td><span class="num">200 ms</span>，同曲线；没有防抖</td><td class="src">vivo Dock：图标挪位 200 ms，防抖 12 dp（桌面图标格用的是弹簧，刚度 400、阻尼 0.75，Dock 没用）</td></tr>
+          <tr><td>Dock 变宽变窄</td><td>拖出、拖进、近期区补上一个时 <span class="num">250 ms (.25,.10,.25,1)</span></td><td>（没有拖进拖出）</td><td class="src">vivo Dock 拖进拖出 250 ms，同曲线；和现在 Dock 增删图标一致</td></tr>
+          <tr><td>松手落位</td><td>影像飞进空位、缩回 <span class="num">1.0</span>、阴影收起：<span class="num">250 ms</span>，离得比 800 设备像素（约 420 px）远时 <span class="num">500 ms</span>；减速曲线 <span class="num">1−(1−t)³</span></td><td>直接跳到新位置，没有动画</td><td class="src">vivo 拖放层：最短 250、最长 500、距离上限 800 px，减速系数 1.5</td></tr>
+          <tr><td>移出 Dock（选项）</td><td>缩到 <span class="num">0.95</span> 并淡出，<span class="num">200 ms</span>；它要是最近用过，会改成飞到分隔线右边的近期区</td><td>—</td><td class="src">vivo 没有对应的；照「不缩到 0」的规矩</td></tr>
+          <tr><td>关了动画</td><td>位置瞬间到位，只留淡入淡出</td><td>所有时长乘系统动画速度</td><td class="src">实现时照旧乘 Kirigami 的动画速度 k</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="note">像素是 Gen5 横屏逻辑像素（缩放 1.9）。vivo 的数字取自 vivo Pad 6 Pro 的 OriginOS 6 启动器，只抄名字和数字。</p>
+  </section>
+
+  <div class="cols">
+    <section class="card">
+      <h2>要你定的</h2>
+      <ol>
+        <li><b>拿起时先缩一下再放大，要不要？</b>vivo 的代码里两种写法都有（直接放大；先缩 0.1 再放大），我没能确认 Dock 图标走哪一条。稿子默认直接放大，点「拿起时先缩一下」试另一种。</li>
+        <li><b>近期区的应用能不能直接拖到分隔线左边固定？</b>现在只能在「全部应用」里长按固定。点「近期应用拖进左边 = 固定」试。</li>
+        <li><b>往上拖出 Dock 松手，算不算取消固定？</b>松手后有「撤销」。点「往上拖出 = 移出 Dock」试。</li>
+      </ol>
+    </section>
+    <section class="card">
+      <h2>有意不做</h2>
+      <ul>
+        <li>长按弹出的快捷菜单：vivo 有，Dock 现在没有菜单，要的话另做。</li>
+        <li>「全部应用」按钮不能拖，别的图标也排不到它前面。</li>
+        <li>拖到屏幕别处松手不会在桌面放图标（Gen5 桌面没有图标格），图标回到 Dock 的空位。</li>
+        <li>拿起时的震动：Dock 现在没接马达，先不加。</li>
+        <li>把文件拖到图标上打开（wuji 做的）不动，和排序互不影响。</li>
+      </ul>
+    </section>
+  </div>
+
+  <section class="card">
+    <h2>点头后怎么改</h2>
+    <ul>
+      <li>Dock.qml 里拿起的图标改成单独一层跟手的影像，原位留空；顺序还是松手时一次写进固定列表（拖动中不改列表，原因见 Dock.qml 注释）。</li>
+      <li>拖动期间 Dock 窗口临时加高，影像才能往上跟手不被切掉；能点的区域仍然只有 Dock 本体，松手还原。</li>
+      <li>所有时长照旧乘系统动画速度；在平板上用 vtouch 自测拿起、换位、落位，再请你真机验收。</li>
+    </ul>
+  </section>
+</main>
+
+<script src="assets.js"></script>
+<script>
+(() => {
+const $ = s => document.querySelector(s);
+const W = 1100, PAD = 16, GAP = 20, IC = 60, PITCH = IC + GAP, TOP = 340 - 18 - 92;   // dock body top: 230
+const NAMES = { "google-chrome": "Chrome", "com.anthropic.Claude": "Claude", "org.telegram.desktop": "Telegram",
+  "org.kde.dolphin": "文件", "org.kde.konsole": "终端", "com.moonlight_stream.Moonlight": "Moonlight",
+  "cn.xfangfang.wiliwili": "wiliwili", "steam-arm64": "Steam", "systemsettings": "设置", "org.kde.discover": "软件中心" };
+const HUE = { "google-chrome": 212, "com.anthropic.Claude": 18, "org.telegram.desktop": 199, "org.kde.dolphin": 228,
+  "org.kde.konsole": 262, "com.moonlight_stream.Moonlight": 285, "cn.xfangfang.wiliwili": 334, "steam-arm64": 222,
+  "systemsettings": 160, "org.kde.discover": 140 };
+const START = ["google-chrome", "com.anthropic.Claude", "org.telegram.desktop", "org.kde.dolphin", "org.kde.konsole", "com.moonlight_stream.Moonlight"];
+// last used first, as Main.qml keeps them; the dock shows the first 3 that are not pinned
+const USED = ["cn.xfangfang.wiliwili", "google-chrome", "steam-arm64", "systemsettings", "org.telegram.desktop", "org.kde.discover"];
+const RUNNING = new Set(["google-chrome", "org.telegram.desktop", "org.kde.konsole", "cn.xfangfang.wiliwili"]);
+const ICONS = window.ICONS || {};
+if (window.WALL) $("#wall").style.backgroundImage = `url(${window.WALL})`;
+
+let pinned = START.slice();
+const recentsOf = pl => USED.filter(id => pl.indexOf(id) < 0).slice(0, 3);
+const opt = { mode: "vivo", dip: false, recentPin: false, dragOut: false, slow: false, reduce: false };
+const K = () => opt.slow ? 4 : 1;
+const T = ms => opt.reduce ? 0 : ms * K();            // movement and scale
+const F = ms => opt.reduce ? 150 : ms * K();          // fades stay when motion is off
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+
+function tile(id) {   // a real PNG icon from build-assets.py, else a coloured letter tile (the placeholders are all grey)
+  const u = ICONS[id];
+  if (u && u.startsWith("data:image/png")) return u;
+  const h = HUE[id] || 210, ch = (NAMES[id] || id)[0].toUpperCase();
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="120" height="120" viewBox="0 0 120 120"><defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="hsl(${h},70%,62%)"/><stop offset="1" stop-color="hsl(${h},64%,46%)"/></linearGradient></defs><rect width="120" height="120" rx="30" fill="url(#g)"/><text x="60" y="60" dy=".36em" text-anchor="middle" font-family="sans-serif" font-size="56" font-weight="600" fill="#fff">${ch}</text></svg>`;
+  return "data:image/svg+xml;charset=utf-8," + encodeURIComponent(svg);
+}
+
+// ---------- elements: one per app, kept across layouts so moves animate
+const dock = $("#dock"), view = $("#view"), stage = $("#stage"), ghost = $("#ghost"), gsh = ghost.querySelector(".sh");
+const els = {};
+for (const id of new Set(START.concat(USED))) {
+  const el = document.createElement("div");
+  el.className = "it gone" + (RUNNING.has(id) ? " running" : "");
+  el.dataset.id = id;
+  el.innerHTML = `<div class="ic"><img alt="${NAMES[id] || id}" draggable="false" src="${tile(id)}"></div><i class="dot"></i>`;
+  dock.appendChild(el); els[id] = el;
+}
+const drawerEl = document.createElement("div");
+drawerEl.className = "it drawer"; drawerEl.dataset.id = "drawer";
+drawerEl.innerHTML = `<div class="ic">${"<i></i>".repeat(9)}</div>`;
+dock.appendChild(drawerEl);
+const divEl = document.createElement("div"); divEl.className = "dv"; dock.appendChild(divEl);
+const glow = dock.querySelector(".glow");
+
+// ---------- layout: drawer, pinned (null = the empty slot), divider, recents
+let press = null, drag = null, G = { x: 0, y: 0 }, anims = [];
+
+function visNow() {
+  const p = pinned.slice(), r = recentsOf(pinned);
+  if (!drag) return { p, r };
+  if (drag.kind === "pinned") {
+    p.splice(drag.from, 1);
+    if (!drag.out) p.splice(drag.target, 0, null);
+  } else {
+    const j = r.indexOf(drag.id);
+    if (drag.zone === "recent") r[j] = null;
+    else { r.splice(j, 1); p.splice(drag.target, 0, null); }
+  }
+  return { p, r };
+}
+function seq(v) {
+  const out = [{ k: "drawer" }];
+  for (const id of v.p) out.push({ k: id ? "app" : "gap", id });
+  if (v.r.length) { out.push({ k: "div" }); for (const id of v.r) out.push({ k: id ? "app" : "gap", id }); }
+  let x = PAD;
+  for (const c of out) { c.x = x; x += (c.k === "div" ? 2 : IC) + GAP; }
+  return { items: out, width: x - GAP + PAD };
+}
+function place(v, ms) {
+  const L = seq(v), seen = new Set();
+  dock.style.transitionDuration = T(250) + "ms";
+  dock.style.width = L.width + "px";
+  dock.style.transform = `translateX(${(W - L.width) / 2}px)`;
+  for (const c of L.items) {
+    const el = c.k === "drawer" ? drawerEl : c.k === "div" ? divEl : c.k === "app" ? els[c.id] : null;
+    if (!el) continue;
+    seen.add(el);
+    if (el.classList.contains("gone") && el !== divEl) {          // comes in: no slide from where it was, a fade and grow
+      el.style.transitionDuration = "0ms";
+      el.style.transform = `translateX(${c.x}px)`;
+      el.classList.add("enter"); el.classList.remove("gone");
+      void el.offsetWidth;
+      el.style.transitionDuration = `${ms}ms, ${F(250)}ms`;
+      el.querySelector(".ic").style.transition = `scale ${T(250)}ms var(--move)`;
+      el.classList.remove("enter");
+      setTimeout(() => { el.querySelector(".ic").style.transition = ""; }, T(250) + 30);
+    } else {
+      el.style.transitionDuration = `${ms}ms, ${F(250)}ms`;
+      el.style.transform = `translateX(${c.x}px)`;
+      el.classList.remove("gone");
+    }
+  }
+  for (const el of Object.values(els).concat([divEl])) {
+    if (!seen.has(el) && !el.classList.contains("lifted")) { el.style.transitionDuration = `0ms, ${F(200)}ms`; el.classList.add("gone"); }
+  }
+  return L;
+}
+const settle = () => place(visNow(), 0);
+
+// ---------- pointer
+function pt(e) {
+  const r = view.getBoundingClientRect(), k = r.width / VW;
+  return { x: (e.clientX - r.left) / k + (W - VW) / 2, y: (e.clientY - r.top) / k, cx: e.clientX, cy: e.clientY };
+}
+function setG(x, y) { G = { x, y }; ghost.style.translate = `${x}px ${y}px`; }
+function glowAt(p) {
+  const m = new DOMMatrix(getComputedStyle(dock).transform);
+  glow.style.left = (p.x - m.m41) + "px"; glow.style.top = (p.y - TOP) + "px";
+  glow.classList.add("on");
+}
+const glowOff = () => glow.classList.remove("on");
+
+stage.addEventListener("contextmenu", e => e.preventDefault());
+stage.addEventListener("pointerdown", e => {
+  const el = e.target.closest(".it");
+  if (!el || press || drag || el.classList.contains("gone")) return;
+  e.preventDefault();
+  try { stage.setPointerCapture(e.pointerId); } catch (_) {}
+  const id = el.dataset.id, p = pt(e);
+  const kind = id === "drawer" ? "drawer" : pinned.indexOf(id) >= 0 ? "pinned" : "recent";
+  press = { el, id, kind, pid: e.pointerId, p0: p, last: p, timer: setTimeout(lift, 500) };
+  el.classList.add("pressed");
+  glowAt(p);
+});
+addEventListener("pointermove", e => {
+  if (!press || e.pointerId !== press.pid) return;
+  const p = pt(e); press.last = p;
+  if (!drag) {   // a finger that wanders off before the long press is not one
+    if (!press.longDone && Math.hypot(p.x - press.p0.x, p.y - press.p0.y) > 12) { clearTimeout(press.timer); press.cancelled = true; }
+    return;
+  }
+  move(p);
+});
+addEventListener("pointerup", end);
+addEventListener("pointercancel", end);
+
+function lift() {
+  const pr = press;
+  if (!pr || pr.cancelled) return;
+  pr.longDone = true;
+  if (pr.kind === "drawer") return;
+  if (pr.kind === "recent" && (opt.mode === "now" || !opt.recentPin)) return;   // as now: a long press on a recent does nothing
+  const id = pr.id, el = els[id];
+  const before = seq(visNow()), c = before.items.find(c => c.id === id), dockX = (W - before.width) / 2;
+  const from = pr.kind === "pinned" ? pinned.indexOf(id) : recentsOf(pinned).indexOf(id);
+  drag = { id, kind: pr.kind, from, target: pr.kind === "pinned" ? from : -1, zone: pr.kind, out: false,
+    p0: pr.last, g0: { x: dockX + c.x, y: TOP + 16 }, c0: dockX + PAD + PITCH + IC / 2, P: pinned.length };
+  ghost.querySelector("img").src = el.querySelector("img").src;
+  ghost.classList.remove("out");
+  anims.forEach(a => a.cancel()); anims = [];
+  setG(drag.g0.x, drag.g0.y);
+  ghost.hidden = false;
+  el.classList.remove("pressed"); el.classList.add("lifted", "nodot");
+  glowOff();
+  if (opt.mode === "now") {
+    // the icon itself goes to 1.12 while the button inside stays pressed at 0.90 (Dock.qml + DockButton.qml)
+    ghost.style.transition = "none"; ghost.style.scale = ".9"; gsh.style.opacity = "0";
+    void ghost.offsetWidth;
+    ghost.style.transition = `scale ${T(250)}ms var(--press-up)`;
+    ghost.style.scale = String(1.12 * .9);
+    return;
+  }
+  ghost.style.transition = "none";
+  ghost.style.scale = "1.1"; gsh.style.opacity = "1";
+  const ks = opt.dip ? [.9, .8, 1.1] : [.9, 1.1];
+  anims.push(ghost.animate(ks.map(s => ({ scale: String(s) })), { duration: T(400), easing: "cubic-bezier(.25,.1,.25,1)" }));
+  anims.push(gsh.animate([{ opacity: 0 }, { opacity: 1 }], { duration: F(400), easing: "cubic-bezier(.25,.1,.25,1)" }));
+}
+
+// target slot from the ghost's centre: the nearest slot, but a change only once past the midline by 12 px
+function hyst(raw, cur, max) {
+  const c = clamp(Math.round(raw), 0, max);
+  if (cur < 0) return c;
+  return Math.abs(raw - cur) > .5 + 12 / PITCH ? c : cur;
+}
+function move(p) {
+  const d = drag, dx = p.x - d.p0.x, dy = p.y - d.p0.y;
+  if (opt.mode === "now") {
+    const gx = d.g0.x + dx; setG(gx, d.g0.y);
+    const inside = Math.abs(p.y - (d.g0.y + 30)) <= 30;      // TapHandler WithinBounds: still pressed while on the button
+    ghost.style.scale = String(1.12 * (inside ? .9 : 1));
+    const t = clamp(d.from + Math.round(dx / PITCH), 0, d.P - 1);
+    if (t !== d.target) { d.target = t; place(visNow(), T(200)); }
+    return;
+  }
+  setG(d.g0.x + dx, d.g0.y + dy);
+  const cx = G.x + 30, cy = G.y + 30, raw = (cx - d.c0) / PITCH;
+  if (d.kind === "pinned" && opt.dragOut) {
+    const out = d.out ? cy < TOP - 20 : cy < TOP - 30;
+    if (out !== d.out) {
+      d.out = out; ghost.classList.toggle("out", out);
+      if (!out) d.target = hyst(raw, -1, d.P - 1);
+      place(visNow(), T(250));
+      return;
+    }
+    if (d.out) return;
+  }
+  if (d.kind === "recent") {
+    // the divider sits a little right of the last pinned slot; it moves one slot when the empty slot changes sides
+    if (d.zone === "recent" && raw < d.P - .37) { d.zone = "pinned"; d.target = hyst(raw, -1, d.P); place(visNow(), T(250)); return; }
+    if (d.zone === "pinned" && raw > d.P + .93) { d.zone = "recent"; d.target = -1; place(visNow(), T(250)); return; }
+    if (d.zone === "recent") return;
+  }
+  const t = hyst(raw, d.target, d.kind === "recent" ? d.P : d.P - 1);
+  if (t !== d.target) { d.target = t; place(visNow(), T(200)); }
+}
+
+function end(e) {
+  if (!press || (e && e.pointerId !== press.pid)) return;
+  clearTimeout(press.timer);
+  const pr = press; press = null;
+  if (!drag) {
+    pr.el.classList.remove("pressed"); glowOff();
+    const r = pr.el.getBoundingClientRect();
+    const inside = pr.last.cx >= r.left && pr.last.cx <= r.right && pr.last.cy >= r.top && pr.last.cy <= r.bottom;
+    if (!pr.cancelled && !pr.longDone && inside) say(pr.kind === "drawer" ? "打开「全部应用」" : `打开 ${NAMES[pr.id]}（稿子里不真打开）`);
+    return;
+  }
+  drop();
+}
+
+function unlift(el) {
+  el.style.transitionDuration = "0ms";
+  el.classList.remove("lifted");
+  void el.offsetWidth;
+  el.style.transitionDuration = "";
+  requestAnimationFrame(() => el.classList.remove("nodot"));
+}
+function hideGhost() { anims.forEach(a => a.cancel()); anims = []; ghost.hidden = true; ghost.classList.remove("out"); }
+function curScale() { const s = getComputedStyle(ghost).scale; return s === "none" ? 1 : parseFloat(s); }
+
+function drop() {
+  const d = drag; drag = null;
+  const el = els[d.id];
+  ghost.classList.remove("out");
+  if (opt.mode === "now") {   // the list is set on lift and rebuilt: everything jumps to its new place
+    if (d.target !== d.from) pinned.splice(d.target, 0, pinned.splice(d.from, 1)[0]);
+    settle(); unlift(el); hideGhost();
+    return;
+  }
+  const undo = { pinned: pinned.slice() };
+  let removed = false;
+  if (d.kind === "pinned") {
+    pinned.splice(d.from, 1);
+    if (d.out) removed = true; else pinned.splice(d.target, 0, d.id);
+  } else if (d.zone === "pinned") pinned.splice(d.target, 0, d.id);
+  const L = place(visNow(), T(250));
+  const c = L.items.find(c => c.id === d.id);
+  const s0 = curScale(), sh0 = getComputedStyle(gsh).opacity;
+  anims.forEach(a => a.cancel()); anims = [];
+  ghost.style.transition = "none";
+  if (c) {
+    const tx = (W - L.width) / 2 + c.x, ty = TOP + 16;
+    const far = Math.hypot(tx - G.x, ty - G.y) * 1.9 >= 800;     // Gen5 logical px to device px
+    const ms = T(far ? 500 : 250), from = { translate: `${G.x}px ${G.y}px`, scale: String(s0) };
+    setG(tx, ty); ghost.style.scale = "1"; gsh.style.opacity = "0";
+    const done = () => { unlift(el); hideGhost(); };
+    if (!ms) done();
+    else {
+      const a = ghost.animate([from, { translate: `${tx}px ${ty}px`, scale: "1" }], { duration: ms, easing: "cubic-bezier(.215,.61,.355,1)" });
+      anims.push(a, gsh.animate([{ opacity: sh0 }, { opacity: 0 }], { duration: ms, easing: "cubic-bezier(.215,.61,.355,1)" }));
+      a.onfinish = done;
+    }
+  } else {   // moved out and not among the recents: shrinks a little and fades
+    const ms = F(200);
+    ghost.style.scale = ".95"; ghost.style.opacity = "0";
+    const done = () => { ghost.style.opacity = ""; el.classList.remove("lifted", "nodot"); el.classList.add("gone"); hideGhost(); };
+    const a = ghost.animate([{ scale: String(s0), opacity: 1 }, { scale: ".95", opacity: 0 }], { duration: ms, easing: "cubic-bezier(.23,1,.32,1)" });
+    anims.push(a); a.onfinish = done;
+  }
+  if (removed) say(`已把 ${NAMES[d.id]} 移出 Dock`, () => { pinned = undo.pinned; place(visNow(), T(250)); });
+}
+
+// ---------- toast
+let toastT = 0;
+function say(text, undoFn) {
+  const t = $("#toast"), b = $("#undo");
+  t.querySelector(".t").textContent = text;
+  b.hidden = !undoFn;
+  b.onclick = () => { if (undoFn) undoFn(); t.classList.remove("show"); };
+  t.classList.add("show");
+  clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove("show"), undoFn ? 4000 : 1600);
+}
+
+// ---------- switches
+function syncChips() {
+  document.querySelectorAll("#mode button").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.v === opt.mode)));
+  document.querySelectorAll(".chip").forEach(b => {
+    b.setAttribute("aria-pressed", String(!!opt[b.dataset.o]));
+    b.disabled = opt.mode === "now" && ["dip", "recentPin", "dragOut"].indexOf(b.dataset.o) >= 0;
+  });
+  document.documentElement.style.setProperty("--s", String(K()));
+  document.documentElement.classList.toggle("rm", opt.reduce);
+}
+document.querySelectorAll("#mode button").forEach(b => b.addEventListener("click", () => { opt.mode = b.dataset.v; syncChips(); }));
+document.querySelectorAll(".chip").forEach(b => b.addEventListener("click", () => { opt[b.dataset.o] = !opt[b.dataset.o]; syncChips(); }));
+$("#reset").addEventListener("click", () => { if (drag) return; pinned = START.slice(); place(visNow(), T(250)); });
+try { if (matchMedia("(prefers-reduced-motion: reduce)").matches) $("#rmNote").hidden = false; } catch (_) {}
+
+// a phone is narrower than the crop: then only the middle 940 px (the widest dock and a little air) is shown
+let VW = W;
+function fit() {
+  VW = view.clientWidth < 700 ? 940 : W;
+  const off = (W - VW) / 2;
+  view.style.aspectRatio = `${VW} / 340`;
+  stage.style.transform = `scale(${view.clientWidth / VW}) translateX(${-off}px)`;
+  $(".tip").style.left = (off + 22) + "px";
+  $(".scale").hidden = VW !== W;
+}
+new ResizeObserver(fit).observe(view);
+for (const id of START.concat(recentsOf(START))) els[id].classList.remove("gone");   // no grow-in on first paint
+fit(); syncChips(); settle();
+window.__dock = { order: () => ({ pinned: pinned.slice(), recents: recentsOf(pinned) }), opt, ghost };
+})();
+</script>

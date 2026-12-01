@@ -1,0 +1,84 @@
+#!/bin/sh
+# y700-dt2w: runtime toggle & boot persistence for Novatek NT36536 LPWG double-tap-to-wake.
+#
+#   y700-dt2w status     print "on", "off", or "unsupported" (no root needed)
+#   y700-dt2w on         enable DT2W now and persist across reboots
+#   y700-dt2w off        disable DT2W now (returns screen-off to stock deep-sleep) and persist
+#   y700-dt2w toggle     flip on <-> off
+#   y700-dt2w apply      apply saved /etc/y700-dt2w.conf (default on) to sysfs (udev hook)
+set -eu
+
+CONF=/etc/y700-dt2w.conf
+SELF=/usr/local/bin/y700-dt2w
+
+find_sysfs() {
+    for p in /sys/bus/spi/devices/*/dt2w; do
+        if [ -f "$p" ]; then
+            printf '%s\n' "$p"
+            return 0
+        fi
+    done
+    return 1
+}
+
+read_state() {
+    node=$(find_sysfs) || { echo unsupported; return 0; }
+    val=$(cat "$node" 2>/dev/null || echo "")
+    case "$val" in
+        1|Y|y|on|true)  echo on ;;
+        0|N|n|off|false) echo off ;;
+        *) echo unsupported ;;
+    esac
+}
+
+case "${1:-status}" in
+    status)
+        read_state
+        exit 0
+        ;;
+    on|off|toggle|apply)
+        if [ "$(id -u)" -ne 0 ]; then
+            exec sudo -n "$SELF" "$1"
+        fi
+        ;;
+    *)
+        echo "usage: y700-dt2w [status|on|off|toggle|apply]" >&2
+        exit 2
+        ;;
+esac
+
+action="$1"
+if [ "$action" = "apply" ]; then
+    node=$(find_sysfs) || exit 0
+    saved=1
+    if [ -r "$CONF" ]; then
+        raw=$(tr -d ' \t\r\n' < "$CONF")
+        case "$raw" in
+            0|off|false|N|n) saved=0 ;;
+            *) saved=1 ;;
+        esac
+    fi
+    printf '%s\n' "$saved" > "$node"
+    exit 0
+fi
+
+if [ "$action" = "toggle" ]; then
+    cur=$(read_state)
+    if [ "$cur" = "on" ]; then action=off; else action=on; fi
+fi
+
+node=$(find_sysfs) || {
+    echo "y700-dt2w: kernel sysfs node not found (requires kernel-y28+)" >&2
+    exit 1
+}
+
+if [ "$action" = "on" ]; then
+    val=1
+else
+    val=0
+fi
+
+printf '%s\n' "$val" > "$node"
+printf '%s\n' "$val" > "$CONF"
+chmod 0644 "$CONF"
+sync "$CONF" 2>/dev/null || true

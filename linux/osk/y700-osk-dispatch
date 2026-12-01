@@ -35,6 +35,13 @@ export QT_QPA_PLATFORM=wayland
 /usr/local/bin/y700-osk
 rc=$?
 [ "$rc" -eq 0 ] && exit 0
+# rc=2 means another instance already owns the fcitx5/launcher bus name (transient lock/unlock handoff
+# race or duplicate activation): do NOT count it as a crash, do NOT kill the live IM chain, and do NOT
+# trip the permanent fcitx5-osk fallback.
+if [ "$rc" -eq 2 ]; then
+    logger -t y700-osk "y700-osk exited with 2 (bus name already owned); skipping crash count"
+    exit 2
+fi
 
 # crashed: note it, and after 3 crashes in 2 minutes use the original keyboard for this login
 now=$(date +%s)
@@ -43,6 +50,6 @@ recent=$(awk -v n="$now" '$1 > n - 120' "$CRASHES" | wc -l)
 if [ "$recent" -ge 3 ]; then : > "$FALLBACK"; fi
 logger -t y700-osk "y700-osk exited with $rc ($recent recent crash(es))"
 # the launcher quits when our name vanishes; ask its D-Bus twin to restart KWin's input method
-busctl --user call fyi.fortime.Fcitx5Osk.KwinLauncher /fyi/fortime/Fcitx5Osk/KwinLauncher/Controller \
-    fyi.fortime.Fcitx5Osk.KwinLauncher.Controller1 RestartKwinInputMethod >/dev/null 2>&1 &
+timeout 2 busctl --user call fyi.fortime.Fcitx5Osk.KwinLauncher /fyi/fortime/Fcitx5Osk/KwinLauncher/Controller \
+    fyi.fortime.Fcitx5Osk.KwinLauncher.Controller1 RestartKwinInputMethod >/dev/null 2>&1 || true
 exit "$rc"

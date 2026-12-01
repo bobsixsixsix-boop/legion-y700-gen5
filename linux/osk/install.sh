@@ -43,6 +43,12 @@ else
 fi
 # and keep it built for whatever KWin apt installs next (the obligation, automated: cheap no-op
 # unless kwin-wayland changed; never fails the apt run)
+GATE_SRC=/usr/local/src/y700-osk/kwin-gate
+if [ "$SRC/kwin-gate" != "$GATE_SRC" ]; then
+    rm -rf "$GATE_SRC"
+    mkdir -p "$GATE_SRC"
+    cp -a "$SRC/kwin-gate/." "$GATE_SRC/"
+fi
 install -D -m 755 "$SRC/y700-oskgate-rebuild" /usr/local/libexec/y700-oskgate-rebuild
 echo 'DPkg::Post-Invoke { "/usr/local/libexec/y700-oskgate-rebuild || true"; };' > /etc/apt/apt.conf.d/99y700-oskgate
 

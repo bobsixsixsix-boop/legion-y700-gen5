@@ -104,7 +104,7 @@ fn clone_device(real: libc::c_int) -> io::Result<libc::c_int> {
     let mut name = [0u8; 80];
     check(unsafe { libc::ioctl(real, eviocgname(79) as _, name.as_mut_ptr()) }, "EVIOCGNAME")?;
 
-    let ui = open("/dev/uinput", libc::O_WRONLY | libc::O_NONBLOCK)?;
+    let ui = open("/dev/uinput", libc::O_WRONLY)?;
     let evs = bits(real, 0, EV_MAX)?;
     for &ev in &evs {
         set(ui, UI_SET_EVBIT, ev)?;
@@ -141,10 +141,62 @@ fn clone_device(real: libc::c_int) -> io::Result<libc::c_int> {
     Ok(ui)
 }
 
+fn write_all(fd: libc::c_int, mut buf: &[u8]) -> io::Result<()> {
+    while !buf.is_empty() {
+        let n = unsafe { libc::write(fd, buf.as_ptr() as *const libc::c_void, buf.len()) };
+        if n < 0 {
+            let e = io::Error::last_os_error();
+            if e.kind() == io::ErrorKind::Interrupted {
+                continue;
+            }
+            return Err(e);
+        }
+        buf = &buf[n as usize..];
+    }
+    Ok(())
+}
+
+fn screen_on() -> bool {
+    let Ok(entries) = std::fs::read_dir("/sys/class/drm") else { return true };
+    let mut saw_dsi = false;
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let s = name.to_string_lossy();
+        if !s.contains("-DSI-") {
+            continue;
+        }
+        if let Ok(state) = std::fs::read_to_string(entry.path().join("dpms")) {
+            saw_dsi = true;
+            if state.trim() == "On" {
+                return true;
+            }
+        }
+    }
+    !saw_dsi
+}
+
+fn screen_locked() -> bool {
+    let machine = format!("--machine={SESSION_USER}@.host");
+    match Command::new("busctl")
+        .arg("--timeout=2s")
+        .arg(&machine)
+        .arg("--user")
+        .args(["call", "org.freedesktop.ScreenSaver", "/ScreenSaver", "org.freedesktop.ScreenSaver", "GetActive"])
+        .output()
+    {
+        Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).contains("true"),
+        _ => false,
+    }
+}
+
 // root -> the desktop session's bus
 fn call(what: &str, args: &[&str]) {
+    if !screen_on() || screen_locked() {
+        eprintln!("y700-padkeys: {what} ignored (screen dark or locked)");
+        return;
+    }
     let machine = format!("--machine={SESSION_USER}@.host");
-    match Command::new("busctl").arg(&machine).arg("--user").arg("call").args(args).status() {
+    match Command::new("busctl").arg("--timeout=2s").arg(&machine).arg("--user").arg("call").args(args).status() {
         Ok(s) if s.success() => eprintln!("y700-padkeys: {what}"),
         Ok(s) => eprintln!("y700-padkeys: {what} failed ({s})"),
         Err(e) => eprintln!("y700-padkeys: {what} failed ({e})"),
@@ -175,28 +227,65 @@ fn main() {
     };
     let setup = || -> io::Result<(libc::c_int, libc::c_int)> {
         let real = open(&path, libc::O_RDONLY)?;
-        let ui = clone_device(real)?;
-        check(unsafe { libc::ioctl(real, EVIOCGRAB as _, 1 as libc::c_int) }, "EVIOCGRAB")?;
-        Ok((real, ui))
+        // Grab the real node BEFORE creating the uinput clone so a transient EBUSY (e.g.
+        // y700-gamepad-screen racing on dark screen) never flaps a phantom virtual device or
+        // burns systemd's StartLimitBurst.
+        loop {
+            if unsafe { libc::ioctl(real, EVIOCGRAB as _, 1 as libc::c_int) } == 0 {
+                break;
+            }
+            let e = io::Error::last_os_error();
+            if e.raw_os_error() == Some(libc::EBUSY) {
+                thread::sleep(Duration::from_millis(200));
+                continue;
+            }
+            unsafe { libc::close(real) };
+            return Err(io::Error::new(e.kind(), format!("EVIOCGRAB: {e}")));
+        }
+        match clone_device(real) {
+            Ok(ui) => Ok((real, ui)),
+            Err(e) => {
+                unsafe { libc::close(real) };
+                Err(e)
+            }
+        }
     };
     let (real, ui) = match setup() {
         Ok(v) => v,
         Err(e) => {
             eprintln!("y700-padkeys: {path}: {e}");
+            if e.raw_os_error() == Some(libc::ENODEV) || e.kind() == io::ErrorKind::NotFound {
+                std::process::exit(0);
+            }
             std::process::exit(1);
         }
     };
     eprintln!("y700-padkeys: grabbed {path}");
 
+    enum Msg {
+        Home(Instant),
+        Gone(i32),
+    }
+
     // forwarder thread: everything but the home key to the clone, home key presses to the channel;
     // the channel closes when the device goes away
-    let (tx, rx) = mpsc::channel::<Instant>();
+    let (tx, rx) = mpsc::channel::<Msg>();
     thread::spawn(move || {
         // struct input_event on arm64: timeval (16) + type (2) + code (2) + value (4)
         let mut buf = [0u8; 24 * 64];
         loop {
             let n = unsafe { libc::read(real, buf.as_mut_ptr() as *mut libc::c_void, buf.len()) };
-            if n <= 0 {
+            if n < 0 {
+                let e = io::Error::last_os_error();
+                if e.kind() == io::ErrorKind::Interrupted {
+                    continue;
+                }
+                let code = if e.raw_os_error() == Some(libc::ENODEV) { 0 } else { 1 };
+                let _ = tx.send(Msg::Gone(code));
+                return;
+            }
+            if n == 0 {
+                let _ = tx.send(Msg::Gone(0));
                 return;
             }
             let n = n as usize;
@@ -206,15 +295,22 @@ fn main() {
                 let code = u16::from_ne_bytes([ev[18], ev[19]]);
                 let value = i32::from_ne_bytes([ev[20], ev[21], ev[22], ev[23]]);
                 if typ == EV_KEY && code == BTN_MODE {
-                    if value == 1 && tx.send(Instant::now()).is_err() {
+                    if !screen_on() {
+                        // Screen is dark: forward BTN_MODE to the clone so y700-gamepad-screen
+                        // wakes the display and eats the press instead of toggling hidden UI.
+                        out.extend_from_slice(ev);
+                        continue;
+                    }
+                    if value == 1 && tx.send(Msg::Home(Instant::now())).is_err() {
                         return;
                     }
                     continue;
                 }
                 out.extend_from_slice(ev);
             }
-            if !out.is_empty() {
-                unsafe { libc::write(ui, out.as_ptr() as *const libc::c_void, out.len()) };
+            if !out.is_empty() && write_all(ui, &out).is_err() {
+                let _ = tx.send(Msg::Gone(1));
+                return;
             }
         }
     });
@@ -226,7 +322,7 @@ fn main() {
             Some(t) => rx.recv_timeout((t + DOUBLE_TAP).saturating_duration_since(Instant::now())),
         };
         match got {
-            Ok(t) => match pending {
+            Ok(Msg::Home(t)) => match pending {
                 Some(first) if t.duration_since(first) <= DOUBLE_TAP => {
                     pending = None;
                     double();
@@ -238,6 +334,10 @@ fn main() {
                     pending = Some(t);
                 }
             },
+            Ok(Msg::Gone(code)) => {
+                eprintln!("y700-padkeys: {path} gone (exit {code})");
+                std::process::exit(code);
+            }
             Err(mpsc::RecvTimeoutError::Timeout) => {
                 pending = None;
                 single();

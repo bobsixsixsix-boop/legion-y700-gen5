@@ -20,7 +20,7 @@ R=$(cd "$(dirname "$0")/../../.." && pwd)
 SAMPLER=${HUD_SAMPLER:-$R/linux/games/hud/overlay/src/sampler.rs}
 QML=${HUD_QML:-$R/linux/dock/y700-shellbar/qml}
 BED=${HUD_BED:-$R/linux/dock/tests}
-for f in "$SAMPLER" "$QML/hud.js" "$QML/HudLine.qml" "$QML/HudWidget.qml" "$BED/hud.sh" "$BED/hudlook.sh"; do
+for f in "$SAMPLER" "$QML/hud.js" "$QML/HudLine.qml" "$QML/HudWidget.qml" "$QML/HudPill.qml" "$BED/hud.sh" "$BED/hudlook.sh"; do
 	[ -f "$f" ] || { echo "HUDKEYS_FAIL: $f missing"; exit 1; }
 done
 bad=0
@@ -39,7 +39,7 @@ echo "sampler writes $(echo $keys | wc -w) keys: $keys"
 for p in $pairs; do [ "${p%%:*}" = "${p#*:}" ] || echo "INFO key ${p%%:*} comes from field ${p#*:}"; done
 m=$(minus "$fields" "$pfields"); [ -z "$m" ] || fail "struct Kv fields not in Kv::pairs() (never written): $m"
 
-read=$(cat "$QML/hud.js" "$QML/HudLine.qml" "$QML/HudWidget.qml" |
+read=$(cat "$QML/hud.js" "$QML/HudLine.qml" "$QML/HudWidget.qml" "$QML/HudPill.qml" |
 	grep -o -E '(num|has)\((kv, *)?"[a-z_0-9]+"|color\("[a-z_0-9]+"|kv\.[a-z_0-9]+' | grep -o -E '"[a-z_0-9]+"|\.[a-z_0-9]+$' | tr -d '".' | words)
 thr=$(sed -n '/^var T = {/,/^};/p' "$QML/hud.js" | grep -o -E '^ *[a-z_0-9]+:' | tr -d ' :' | words)
 [ -n "$read" ] || { echo "HUDKEYS_FAIL: found no key reads in $QML (layout changed? fix this script)"; exit 1; }

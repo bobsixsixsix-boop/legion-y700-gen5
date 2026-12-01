@@ -1,0 +1,2 @@
+# /etc/sudoers.d/y700-rustdesk: allow the control center's 「远程桌面」 tile to start/stop rustdesk.service on demand.
+user ALL=(root) NOPASSWD: /usr/local/bin/y700-rustdesk

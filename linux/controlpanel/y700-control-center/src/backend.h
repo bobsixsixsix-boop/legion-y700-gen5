@@ -126,6 +126,7 @@ private:
     void pollMedia();
     void openHaptics();
     void runCapture(const QString &cmd, std::function<void(const QString &)> done);
+    void registerNotificationWatcher(int attempt = 0);
     void showToast(const QString &text);
     void mediaFetch(const QStringList &names);
     void attachBlurSurface();                 // the window's wl_surface to m_blur, and the region with it
@@ -140,6 +141,7 @@ private:
     QString m_busy, m_toast;
     QString m_side = QStringLiteral("right");
     int m_notifyGen = 0;
+    int m_wifiScanGen = 0;
     bool m_scanning = false, m_mediaBusy = false;
     QHash<QString, QString> m_identity;      // MPRIS service -> Identity (fetched once per player)
     double m_brightness = 0;

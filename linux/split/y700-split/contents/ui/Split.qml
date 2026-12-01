@@ -5,8 +5,9 @@
 // y700_stagecorners effect (setSplitWindows, setSplitChrome: under every other window, not an overlay of ours,
 // which KWin would draw over the dock, banners and menus). A handle on the gap moves it (snaps 30 / 50 / 70 %; to
 // an end = the other one full); a tap on it opens 「对调应用」/「退出分屏」. Ways in: a title bar dragged to the left
-// or right edge (top or bottom in portrait), and the shortcut y700-split (the control centre's 「分屏」 tile, the
-// task cards' ▾ 「分屏」): the active app to the left half. The other half shows 「选择另一个应用」 (the open
+// or right edge (top or bottom in portrait), the shortcut y700-split (the control centre's 「分屏」 tile, the
+// task cards' ▾ 「分屏」): the active app to the left half, and the shortcut y700-split-next (a file held over or
+// dropped on a dock icon: the active app to the left half, the app the dock opens to the right). The other half shows 「选择另一个应用」 (the open
 // windows and the dock's apps) until one is chosen. While the Stage Manager is on this script stands aside (a
 // group of two on its stage is split already). Own code; numbers from the vivo ROM (names and numbers only).
 import QtQuick
@@ -23,7 +24,7 @@ Item {
     readonly property int rFloat: 16    // the card under the finger (vivo 电脑模式小窗)
     readonly property int rThumb: 13    // a thumbnail in the picker, the drop hint
     readonly property int pvIn: 10
-    readonly property int edge: 36
+    readonly property int edge: 64
     readonly property int slop: 8
     readonly property var snaps: [0, 0.3, 0.5, 0.7, 1]
     readonly property real dimMax: 0.6
@@ -40,7 +41,7 @@ Item {
     readonly property var cMenuIn: [0.37, 0.75, 0.46, 1, 1, 1]
     readonly property var cMenuOut: [0.3, 0, 0.5, 1, 1, 1]
     readonly property var cToast: [0.23, 1, 0.32, 1, 1, 1]
-    readonly property bool reduced: Kirigami.Units.longDuration < 1
+    readonly property bool reduced: Kirigami.Units.longDuration <= 1
     // every duration follows the system's animation speed (as y700-stage: Kirigami's longDuration, 200 ms at 1x);
     // DebugSpeed (ts-bed): a fixed factor
     readonly property real k: Number(KWin.readConfig("DebugSpeed", 0)) || Kirigami.Units.longDuration / 200
@@ -141,8 +142,11 @@ Item {
     function shellPart(w) { return /^y700-(control-center|osk|shellbar)$/.test(String(w.resourceClass)) }
     function blocker(w) {
         const c = String(w.resourceClass)
+        // Exclude notification banners (680x480 overlay): only full-screen shellbar surfaces (app grid / tray menu) block.
+        const shellBlocker = c === "y700-shellbar" && w.frameGeometry.height > 200
+            && w.frameGeometry.width > 720 && String(w.caption) !== "y700-banners"
         return !w.minimized && !w.deleted && (w.inputMethod || c === "y700-osk" || c === "y700-control-center"
-            || (c === "y700-shellbar" && w.frameGeometry.height > 200))   // the app grid (the stage's backdrop: stage on)
+            || shellBlocker)
     }
     function homeOut() {
         const s = K.Workspace.screens
@@ -196,9 +200,13 @@ Item {
         return land() ? w.minSize.width + f.width - c.width : w.minSize.height + f.height - c.height
     }
     function fitsAt(w, i, r) { const h = halves(r)[i]; return minLen(w) <= (land() ? h.width : h.height) + 1 }
-    // the snap a handle let go at r goes to: the nearest of 30 / 50 / 70 % both windows fit at, or an end
+    // the snap a handle let go at r goes to: fullscreen dismiss only past < 0.16 or > 0.84 (never by minLen surprise),
+    // otherwise the nearest of 30 / 50 / 70 % that both windows fit at
     function nearestFit(r) {
-        const ok = snaps.filter(t => t === 0 || t === 1 || (fitsAt(pair[0], 0, t) && fitsAt(pair[1], 1, t)))
+        if (r < 0.16) return 0
+        if (r > 0.84) return 1
+        const mid = [0.3, 0.5, 0.7].filter(t => fitsAt(pair[0], 0, t) && fitsAt(pair[1], 1, t))
+        const ok = mid.length ? mid : [0.5]
         return ok.reduce((a, b) => Math.abs(b - r) < Math.abs(a - r) ? b : a)
     }
     // a window that will not go as short as its half (a docked keyboard's work area) ends on the half's bottom, where
@@ -277,6 +285,22 @@ Item {
         tileWait.stop()
         if (mode === "split") dropPair()   // an older pair under this app: back as they were
         enterPick(a, 0, false, null)
+    }
+    // y700-split-next (wuji 2026-11-13, merged here 11-13): a file dragged out of an app and held over (600 ms) or
+    // dropped on a dock icon opens that app beside the first one. The shellbar calls this just before it starts / activates the app
+    // (linux/dock: Shell::splitNext, a blocking call so this runs first): the active app goes to the left half as
+    // with the tile, and the app that comes up next is chosen for the right half by the picker's own path
+    // (onWindowActivated -> choose), so the drag goes on into its window. Unlike the tile it never says why it did
+    // nothing: with no app to put beside, the stage manager on or split screen already on, the dock just opens the app.
+    // left (shortcut y700-split-next-left, wuji 11-13): an icon lifted out of the dock and let go over the left half;
+    // the active app goes to the right half and the next one to the left.
+    function splitNext(left) {
+        if (stageOn || mode !== "off") return
+        let a = K.Workspace.activeWindow
+        while (a && a.transient && a.transientFor) a = a.transientFor   // a dialog: its window
+        if (!a || a.minimized || !manageable(a)) return
+        if (fl) finish()
+        enterPick(a, left === true ? 1 : 0, false, null)
     }
     function enterPick(w, side, fromCard, e0) {
         const H = halves(0.5)
@@ -376,7 +400,7 @@ Item {
                                      : { c: copyA, w: w, from: frame(w), to: full, r0: rHalf, r1: 0 }]
             if (o) items.push({ c: copyB, w: o, from: frame(o), to: frame(o), r0: rHalf, r1: rHalf, fade1: 0, wait: false })
         }
-        fly(items, { dur: how === "dismiss" ? 350 : 300, curve: how === "dismiss" ? cSnap : cEnter, bg: "jump",
+        fly(items, { dur: how === "dismiss" ? 240 : 280, curve: how === "dismiss" ? cSnap : cEnter, bg: "jump",
                      hold: how !== "dismiss", apply: apply })
         changed("exit " + how)
     }
@@ -403,7 +427,7 @@ Item {
             items = [{ c: card, w: w, from: card.r, to: to, r0: card.rad, r1: rHalf, live: true, cover: true, fresh: false, sh1: 0 },
                      { c: copyB, w: o, from: frame(o), to: toO, r0: rHalf, r1: rHalf }]
         } else items = [{ c: copyA, w: a, from: H[0], to: H[1], r0: rHalf, r1: rHalf }, { c: copyB, w: b, from: H[1], to: H[0], r0: rHalf, r1: rHalf }]
-        fly(items, { dur: 500, curve: cSwap, bg: "jump", hold: true, apply: () => place(), handle: !byCard })
+        fly(items, { dur: 280, curve: cSwap, bg: "jump", hold: true, apply: () => place(), handle: !byCard })
         changed("swap")
     }
     // a member came up (the dock, the task cards, a tap): the other one with it, right under it
@@ -464,7 +488,7 @@ Item {
         flyP = 0
         sync()
         gripTimer.restart()
-        if (o.hold === false) go(); else holdT.restart()
+        if (o.hold === false || reduced) go(); else holdT.restart()
     }
     function go() {
         const f = fl
@@ -587,7 +611,7 @@ Item {
         if (reduced) { d.u = 1; d.v = 0; t = 0 }
         while (t > 0) {
             const h = Math.min(t, 1 / 480)
-            d.v += (-900 * (d.u - 1) - 90 * d.v) * h
+            d.v += (-900 * (d.u - 1) - 60 * d.v) * h
             d.u += d.v * h
             t -= h
         }
@@ -616,6 +640,9 @@ Item {
         let z = zoneAt(d.p)
         if (!z) d.armed = true   // the title bar starts inside the top zone: a zone counts once the finger has left them all
         if (!d.armed) z = null
+        const prevKey = d.zone ? (d.zone.k + ":" + (d.zone.side !== undefined ? d.zone.side : "")) : ""
+        const nextKey = z ? (z.k + ":" + (z.side !== undefined ? z.side : "")) : ""
+        if (nextKey !== prevKey && nextKey !== "") hapticCall.call()
         d.zone = z
         let r = null, label = ""
         if (z && z.k === "split") { r = halves(0.5)[z.side]; label = "松手进入分屏" }
@@ -649,8 +676,12 @@ Item {
         }
         if (stageOn) { flyBack(d); return }
         if (z && z.k === "split") { if (!enterPick(w, z.side, true, d.e0)) flyBack(d) }
-        else if (z && z.k === "swap") swapPair(true)
-        else if (z && z.k === "full") { if (d.from === "pick") cancelPick(true); else leaveTo(w, "title") }
+        else if (z && z.k === "swap") { if (mode === "split" && pair.indexOf(w) >= 0) swapPair(true); else flyBack(d) }
+        else if (z && z.k === "full") {
+            if (d.from === "pick" && mode === "pick" && pickWin === w) cancelPick(true)
+            else if (mode === "split" && pair.indexOf(w) >= 0) leaveTo(w, "title")
+            else flyBack(d)
+        }
         else flyBack(d)
     }
     function flyBack(d) {
@@ -658,17 +689,18 @@ Item {
         const to = d.from === "full" ? (d.max ? area : d.f0) : mode === "split" && pair.indexOf(w) >= 0 ? halves(ratio)[pair.indexOf(w)]
                  : mode === "pick" && w === pickWin ? halves(0.5)[pickSide] : d.f0
         fly([{ c: card, w: w, from: card.r, to: to, r0: card.rad, r1: d.from === "full" ? 0 : rHalf, live: true, cover: true, fresh: false, sh1: 0 }],
-            { dur: 350, curve: cSnap, bg: "none", hold: false,
+            { dur: 240, curve: cSnap, bg: "none", hold: false,
               apply: () => { quiet++; if (d.from === "full") { if (d.max) w.setMaximize(true, true); else w.frameGeometry = d.f0 } else place(); quiet-- } })
         dump("back")
     }
 
     // ---- the handle on the gap (points in screen coordinates) ----
     function divPress(p) {
-        if (mode !== "split" || fl || drag || stageOn || pair.length !== 2) return
+        if (mode !== "split" || drag || stageOn || pair.length !== 2) return
+        if (fl) finish()   // allow grabbing the divider mid-snap
         closeMenu()
         unpark()
-        div = { p0: p, r0: ratio, r: ratio, moved: false, len: len() }
+        div = { p0: p, r0: ratio, r: ratio, moved: false, len: len(), lastSnap: nearestFit(ratio) }
         divOn = true; divMoved = false; divR = ratio
         pillIn.restart()
         // live copies exactly over the windows, so a drag can put the windows away under them
@@ -699,6 +731,7 @@ Item {
         copyA.dim = d.r < 0.3 ? dimMax * (0.3 - d.r) / 0.3 : 0
         copyB.dim = d.r > 0.7 ? dimMax * (d.r - 0.7) / 0.3 : 0
         const t = nearestFit(d.r), sv = t === 0 ? 1 : t === 1 ? 0 : -1
+        if (t !== d.lastSnap) { d.lastSnap = t; hapticCall.call() }
         if (sv >= 0) guideSide = sv
         guideOn = sv >= 0
     }
@@ -721,13 +754,14 @@ Item {
         const H = halves(t)
         fly([{ c: copyA, w: pair[0], from: copyA.r, to: H[0], r0: rHalf, r1: rHalf, fresh: false, dim1: 0 },
              { c: copyB, w: pair[1], from: copyB.r, to: H[1], r0: rHalf, r1: rHalf, fresh: false, dim1: 0 }],
-            { dur: 350, curve: cSnap, bg: "jump", hold: false, apply: () => place(), handle: true, r0: d.r, r1: t })
+            { dur: 240, curve: cSnap, bg: "jump", hold: false, apply: () => place(), handle: true, r0: d.r, r1: t })
         changed("snap " + t)
     }
 
     // ---- menu, toast ----
     function openMenu() {
         if (mode !== "split") return
+        hapticCall.call()
         menuItems = [["swap", "对调应用", "document-swap"], ["sep"], ["exit", "退出分屏", "view-fullscreen"]]
         const g = gapAt(ratio), mw = 150, mh = 6 + 48 + 4 + 48 + 6
         let x, y, ox, oy
@@ -748,14 +782,22 @@ Item {
     }
     function closeMenu() { menuOpen = false }
     function menuDo(k) {
+        hapticCall.call()
         closeMenu()
         if (mode !== "split") return
         if (k === "swap") swapPair(false)
         else if (k === "exit") leaveTo(pair.indexOf(K.Workspace.activeWindow) >= 0 ? K.Workspace.activeWindow : pair[0], "menu")
     }
     onMenuOpenChanged: {
-        if (menuOpen) { menuOut.stop(); box.s = 0.3; box.opacity = 0; menuIn.restart() }
-        else if (box.opacity > 0) { menuIn.stop(); menuOut.restart() }
+        if (menuOpen) {
+            menuOut.stop()
+            if (reduced) { box.s = 1; box.opacity = 1; return }
+            box.s = 0.92; box.opacity = 0; menuIn.restart()
+        } else if (box.opacity > 0) {
+            menuIn.stop()
+            if (reduced) { box.opacity = 0; return }
+            menuOut.restart()
+        }
     }
     function toast(s) {
         toastText = s
@@ -843,7 +885,7 @@ Item {
     function onCaption(w) { if (/^y700-stage strip/.test(String(w.caption)) && !w.resourceClass) updateStage() }
     function onMinimized(w) {
         const id = idOf(w)
-        if (!w.minimized && later[id] && mode === "off") { const e = later[id]; delete later[id]; Qt.callLater(() => restore(w, e)) }
+        if (!w.minimized && later[id] && pair.indexOf(w) < 0 && w !== pickWin) { const e = later[id]; delete later[id]; Qt.callLater(() => restore(w, e)) }
         gripTimer.restart()
         if (quiet || stageOn) return
         if (mode === "pick" && w === pickWin && w.minimized) { leavePick("minimized"); return }
@@ -912,7 +954,11 @@ Item {
             const h = root.hooked[id]
             if (h) { root.unhook(h); delete root.hooked[id] }
             delete root.hidden[id]; delete root.later[id]; delete root.refitted[id]
-            if (root.drag && root.drag.w === w) { pollT.stop(); root.drag = null; root.dragKind = ""; root.cardUp = false; root.pvOn = false; root.dimTo(0) }
+            if (root.drag && root.drag.w === w) { pollT.stop(); hideT.stop(); root.drag = null; root.dragKind = ""; root.cardUp = false; root.pvOn = false; root.dimTo(0) }
+            if (root.divOn && root.pair.indexOf(w) >= 0) {
+                root.div = null; root.divOn = false; root.divMoved = false; root.guideOn = false; root.ovHandle = false
+                pillOut.restart(); root.park()
+            }
             if (root.mode === "pick" && root.pickWin === w) root.leavePick("closed")
             else if (root.mode === "split" && root.pair.indexOf(w) >= 0) {
                 const o = root.pair[1 - root.pair.indexOf(w)]
@@ -940,6 +986,14 @@ Item {
         name: "y700-split"; text: "Y700: split screen (the active app to the left half)"; sequence: ""
         onActivated: root.tile()
     }
+    K.ShortcutHandler {
+        name: "y700-split-next"; text: "Y700: put the next app beside this one"; sequence: ""
+        onActivated: root.splitNext(false)
+    }
+    K.ShortcutHandler {
+        name: "y700-split-next-left"; text: "Y700: put the next app left of this one"; sequence: ""
+        onActivated: root.splitNext(true)
+    }
     // the effect (linux/stage/kwin-corners): async, and silently nothing when it is not there (square corners, no gap
     // colour, no finger: the card follows the cursor)
     K.DBusCall {
@@ -961,20 +1015,27 @@ Item {
         service: "org.kde.KWin"; path: "/Effects"; dbusInterface: "org.kde.kwin.Effects"; method: "loadEffect"
         arguments: ["y700_stagecorners"]
     }
-    // the shellbar (linux/dock): the dock's apps, launching one, the wallpaper (none in ts-bed: no apps, a plain ground)
+    // the shellbar (linux/dock): the dock's apps, launching one, the wallpaper (none in ts-bed or desktop mode)
     K.DBusCall {
         id: appsCall
         service: "fyi.y700.Shellbar"; path: "/Shellbar"; dbusInterface: "fyi.y700.Shellbar"; method: "dockApps"
         onFinished: (ret) => { try { root.dockApps = JSON.parse(String(ret[0])) } catch (e) { root.dockApps = [] } root.fillOthers() }
+        onFailed: { root.dockApps = []; root.fillOthers() }
     }
     K.DBusCall {
         id: launchCall
         service: "fyi.y700.Shellbar"; path: "/Shellbar"; dbusInterface: "fyi.y700.Shellbar"; method: "launchApp"
+        onFailed: { root.splashO = 0; root.splashP = 0; root.toast("桌面模式下请从面板打开应用") }
     }
     K.DBusCall {
         id: wallCall
         service: "fyi.y700.Shellbar"; path: "/Shellbar"; dbusInterface: "fyi.y700.Shellbar"; method: "wallpaperUrl"
         onFinished: (ret) => root.wallUrl = ret && ret.length ? String(ret[0]) : ""
+        onFailed: root.wallUrl = ""
+    }
+    K.DBusCall {
+        id: hapticCall
+        service: "fyi.y700.ControlCenter"; path: "/ControlCenter"; dbusInterface: "fyi.y700.ControlCenter"; method: "haptic"
     }
 
     Timer { id: gripTimer; interval: 50; onTriggered: root.updateGrip() }
@@ -990,15 +1051,15 @@ Item {
     }
     Timer { id: pollT; interval: 8; repeat: true; onTriggered: touchCall.call() }   // the finger, while a title bar is dragged
     Timer {   // the card has drawn: it keeps that picture (see go()), the window goes
-        id: hideT; interval: 50
+        id: hideT; interval: 24
         onTriggered: if (root.drag && root.cardUp) { card.freeze(); root.hide(root.drag.w) }
     }
-    Timer { id: holdT; interval: 50; onTriggered: root.go() }   // the copies' first frame is up over the windows
+    Timer { id: holdT; interval: 16; onTriggered: root.go() }   // the copies' first frame is up over the windows
     Timer {   // landed: the windows drew at their new size (or 400 ms went)
         id: waitT; interval: 16; repeat: true
         onTriggered: if (!root.fl || root.settled() || Date.now() - root.fl.t0 > (root.fl.o.wait || 400)) root.finish()
     }
-    Timer { id: parkT; interval: 220 * root.k + 20; onTriggered: root.park() }
+    Timer { id: parkT; interval: 140 * root.k + 20; onTriggered: root.park() }
     Timer { id: ovLinger; interval: 300 * root.k + 20 }   // the dim layer and the drop hint fade out
     Timer {   // nothing came of a launch from the picker
         id: launchT; interval: 10000
@@ -1010,30 +1071,27 @@ Item {
         easing.type: Easing.BezierSpline
         onFinished: { if (root.fl) { root.fl.t0 = Date.now(); waitT.restart() } }
     }
-    NumberAnimation { id: parkAnim; target: root; property: "parkK"; to: 0; duration: 200 * root.k; easing.type: Easing.BezierSpline; easing.bezierCurve: root.cStd }
-    NumberAnimation { id: bgIn; target: root; property: "ovBgK"; to: 1; duration: 250 * root.k; easing.type: Easing.BezierSpline; easing.bezierCurve: root.cStd }
-    NumberAnimation { id: dimAnim; target: root; property: "dimK"; duration: 250 * root.k; easing.type: Easing.BezierSpline; easing.bezierCurve: root.cDim }
-    NumberAnimation { id: pillIn; target: root; property: "pill"; to: 1; duration: 200 * root.k; easing.type: Easing.BezierSpline; easing.bezierCurve: root.cDown }
-    NumberAnimation { id: pillOut; target: root; property: "pill"; to: 0; duration: 250 * root.k; easing.type: Easing.BezierSpline; easing.bezierCurve: root.cUp }
-    NumberAnimation { id: pkIn; target: root; property: "pkO"; to: 1; duration: 250 * root.k; easing.type: Easing.BezierSpline; easing.bezierCurve: root.cStd }
+    NumberAnimation { id: parkAnim; target: root; property: "parkK"; to: 0; duration: 120 * root.k; easing.type: Easing.OutCubic }
+    NumberAnimation { id: bgIn; target: root; property: "ovBgK"; to: 1; duration: 200 * root.k; easing.type: Easing.OutCubic }
+    NumberAnimation { id: dimAnim; target: root; property: "dimK"; duration: 220 * root.k; easing.type: Easing.BezierSpline; easing.bezierCurve: root.cDim }
+    NumberAnimation { id: pillIn; target: root; property: "pill"; to: 1; duration: 160 * root.k; easing.type: Easing.BezierSpline; easing.bezierCurve: root.cDown }
+    NumberAnimation { id: pillOut; target: root; property: "pill"; to: 0; duration: 200 * root.k; easing.type: Easing.BezierSpline; easing.bezierCurve: root.cUp }
+    NumberAnimation { id: pkIn; target: root; property: "pkO"; to: 1; duration: 220 * root.k; easing.type: Easing.OutCubic }
     NumberAnimation {
-        id: pkOut; target: root; property: "pkO"; to: 0; duration: 250 * root.k; easing.type: Easing.BezierSpline; easing.bezierCurve: root.cStd
+        id: pkOut; target: root; property: "pkO"; to: 0; duration: 180 * root.k; easing.type: Easing.OutCubic
         onStarted: pkIn.stop()
     }
-    NumberAnimation { id: splashAnim; target: root; property: "splashP"; from: 0; to: 1; duration: 300 * root.k; easing.type: Easing.BezierSpline; easing.bezierCurve: root.cEnter }
-    NumberAnimation { id: splashOut; target: root; property: "splashO"; to: 0; duration: 200 * root.k; easing.type: Easing.BezierSpline; easing.bezierCurve: root.cStd }
-    SequentialAnimation {   // the menu from the handle: 0.3 -> 1.02 -> 1
+    NumberAnimation { id: splashAnim; target: root; property: "splashP"; from: 0; to: 1; duration: 260 * root.k; easing.type: Easing.BezierSpline; easing.bezierCurve: root.cEnter }
+    NumberAnimation { id: splashOut; target: root; property: "splashO"; to: 0; duration: 160 * root.k; easing.type: Easing.OutCubic }
+    ParallelAnimation {   // the menu from the handle: subtle 0.92 scale with crisp ease-out
         id: menuIn
-        ParallelAnimation {
-            NumberAnimation { target: box; property: "s"; to: 1.02; duration: 250 * root.k; easing.type: Easing.BezierSpline; easing.bezierCurve: root.cMenuIn }
-            NumberAnimation { target: box; property: "opacity"; to: 1; duration: 250 * root.k; easing.type: Easing.BezierSpline; easing.bezierCurve: root.cStd }
-        }
-        NumberAnimation { target: box; property: "s"; to: 1; duration: 150 * root.k; easing.type: Easing.BezierSpline; easing.bezierCurve: root.cStd }
+        NumberAnimation { target: box; property: "s"; to: 1; duration: 180 * root.k; easing.type: Easing.BezierSpline; easing.bezierCurve: root.cToast }
+        NumberAnimation { target: box; property: "opacity"; to: 1; duration: 150 * root.k; easing.type: Easing.OutCubic }
     }
     ParallelAnimation {
         id: menuOut
-        NumberAnimation { target: box; property: "s"; to: 0.3; duration: 200 * root.k; easing.type: Easing.BezierSpline; easing.bezierCurve: root.cMenuOut }
-        NumberAnimation { target: box; property: "opacity"; to: 0; duration: 200 * root.k; easing.type: Easing.BezierSpline; easing.bezierCurve: root.cMenuOut }
+        NumberAnimation { target: box; property: "s"; to: 0.92; duration: 140 * root.k; easing.type: Easing.BezierSpline; easing.bezierCurve: root.cToast }
+        NumberAnimation { target: box; property: "opacity"; to: 0; duration: 140 * root.k; easing.type: Easing.OutCubic }
     }
     FrameAnimation {   // the card under the finger
         running: root.cardUp && !!root.drag
@@ -1159,6 +1217,8 @@ Item {
         Item {
             anchors.fill: parent
             visible: !root.divMoved   // moving, the overlay draws it
+            scale: root.divOn ? 1.15 : 1
+            Behavior on scale { enabled: !root.reduced; NumberAnimation { duration: 120 * root.k; easing.type: Easing.OutCubic } }
             Rectangle {
                 anchors.centerIn: parent
                 width: root.land() ? 20 : 90; height: root.land() ? 90 : 20; radius: 10
@@ -1197,10 +1257,29 @@ Item {
         Rectangle { anchors.fill: parent; color: "#242424"; opacity: root.ovBgK * root.parkK; visible: opacity > 0.005 }
         Copy { id: copyA; origin: Qt.point(root.area.x, root.area.y) }
         Copy { id: copyB; origin: Qt.point(root.area.x, root.area.y) }
+        // snap-stop ticks (30 / 50 / 70 %) while dragging the divider
+        Repeater {
+            model: root.divMoved ? [0.3, 0.5, 0.7] : []
+            Rectangle {
+                required property real modelData
+                readonly property rect g: root.gapAt(modelData)
+                readonly property bool nearTick: Math.abs(root.divR - modelData) < 0.04
+                x: root.land() ? Math.round(g.x - root.area.x + g.width / 2 - width / 2) : Math.round(root.area.width / 2 - width / 2)
+                y: root.land() ? Math.round(root.area.height / 2 - height / 2) : Math.round(g.y - root.area.y + g.height / 2 - height / 2)
+                width: root.land() ? 4 : 24
+                height: root.land() ? 24 : 4
+                radius: 2
+                color: "white"
+                opacity: nearTick ? 0.85 : 0.28
+                Behavior on opacity { enabled: !root.reduced; NumberAnimation { duration: 120 * root.k; easing.type: Easing.OutCubic } }
+            }
+        }
         Item {   // the handle at divR
             visible: root.ovHandle
             readonly property rect g: root.gripRect(root.divR)
             x: g.x - root.area.x; y: g.y - root.area.y; width: g.width; height: g.height
+            scale: root.divOn ? 1.15 : 1
+            Behavior on scale { enabled: !root.reduced; NumberAnimation { duration: 120 * root.k; easing.type: Easing.OutCubic } }
             Rectangle {
                 anchors.centerIn: parent
                 width: root.land() ? 20 : 90; height: root.land() ? 90 : 20; radius: 10
@@ -1424,16 +1503,16 @@ Item {
         }
         Copy { id: cP; origin: Qt.point(picker.x, picker.y) }
     }
-    // the picker's items come in 30 ms apart: up 8 and in, 250 ms
+    // the picker's items come in 30 ms apart (capped at 6 so later rows don't lag): up 8 and in, 220 ms ease-out
     component Appear: SequentialAnimation {
         id: appear
         required property Item item
         property int index: 0
         running: true
-        PauseAnimation { duration: root.reduced ? 0 : 30 * appear.index * root.k }
+        PauseAnimation { duration: root.reduced ? 0 : 30 * Math.min(appear.index, 6) * root.k }
         ParallelAnimation {
-            NumberAnimation { target: appear.item; property: "opacity"; to: 1; duration: 250 * root.k; easing.type: Easing.BezierSpline; easing.bezierCurve: root.cStd }
-            NumberAnimation { target: appear.item; property: "dy"; to: 0; duration: root.reduced ? 0 : 250 * root.k; easing.type: Easing.BezierSpline; easing.bezierCurve: root.cStd }
+            NumberAnimation { target: appear.item; property: "opacity"; to: 1; duration: 220 * root.k; easing.type: Easing.OutCubic }
+            NumberAnimation { target: appear.item; property: "dy"; to: 0; duration: root.reduced ? 0 : 220 * root.k; easing.type: Easing.BezierSpline; easing.bezierCurve: root.cToast }
         }
     }
 
@@ -1452,7 +1531,7 @@ Item {
         MouseArea { anchors.fill: parent; onPressed: root.closeMenu() }
         Kirigami.ShadowedRectangle {
             id: box
-            property real s: 0.3
+            property real s: 0.92
             x: root.menuBox.x; y: root.menuBox.y; width: root.menuBox.width; height: root.menuBox.height
             radius: 18
             color: "#282828"
@@ -1473,7 +1552,13 @@ Item {
                         width: box.width; height: sep ? 4 : 48
                         Rectangle { visible: row.sep; anchors.fill: parent; color: Qt.rgba(1, 1, 1, 0.05) }
                         // radius 12: a square press poked 4.6 px out of the box's 18 corner at 6 px in
-                        Rectangle { visible: ma.pressed; anchors.fill: parent; radius: 12; color: Qt.rgba(1, 1, 1, 0.15) }
+                        Rectangle {
+                            x: 6; width: parent.width - 12; height: parent.height; radius: 12
+                            color: Qt.rgba(1, 1, 1, 0.15)
+                            opacity: ma.pressed ? 1 : 0
+                            visible: opacity > 0.005
+                            Behavior on opacity { enabled: !root.reduced; NumberAnimation { duration: 110 * root.k; easing.type: Easing.OutCubic } }
+                        }
                         Kirigami.Icon {
                             visible: !row.sep
                             x: 20; y: (parent.height - 16) / 2; width: 16; height: 16
@@ -1515,7 +1600,7 @@ Item {
             y: root.toastShown ? 0 : 8
             Behavior on y { NumberAnimation { duration: 200 * root.k; easing.type: Easing.BezierSpline; easing.bezierCurve: root.cToast } }
             opacity: root.toastShown ? 1 : 0
-            Behavior on opacity { NumberAnimation { duration: 160 * root.k; easing.type: Easing.BezierSpline; easing.bezierCurve: root.cStd } }
+            Behavior on opacity { NumberAnimation { duration: 160 * root.k; easing.type: Easing.OutCubic } }
             radius: 14
             color: Qt.rgba(40 / 255, 40 / 255, 40 / 255, 0.94)
             Text { id: toastLabel; anchors.centerIn: parent; text: root.toastText; color: "white"; font.pixelSize: 16 }

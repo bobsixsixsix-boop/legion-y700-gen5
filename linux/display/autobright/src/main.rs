@@ -204,6 +204,7 @@ impl<O: Out> Auto<O> {
             // several times a second for readings nobody uses (power audit 2026-10-15); screen on: claim it again - the
             // first reading after that starts a fresh average and is applied at once (ref None)
             self.claim(on);
+            self.ramp.clear();
             (self.ema, self.ref_lux, self.out_since) = (None, None, None);
             say(match (on, self.claimed) {
                 (true, true) => "screen on: light sensor claimed",
@@ -856,7 +857,10 @@ mod tests {
 
     /// On the tablet, as the session user: the real KWin and buses, read only (no claim, no brightness change).
     ///   runuser -u user -- env XDG_RUNTIME_DIR=/run/user/1000 WAYLAND_DISPLAY=wayland-0 \
-    ///     target/release/deps/y700_autobright-* --ignored --nocapture live
+    ///     DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus <copy of target/release/deps/y700_autobright-*> \
+    ///     --ignored --nocapture --exact tests::live
+    /// (the bus address too: a root shell carries its own, which user may not open; and a copy outside /root,
+    /// which user cannot enter)
     #[test]
     #[ignore]
     fn live() {
@@ -879,5 +883,64 @@ mod tests {
             sys.add_match(rule).unwrap();
         }
         ses.add_match(BRIGHTNESS_MATCH).unwrap();
+    }
+
+    /// On the tablet, as the session user, with the screen OFF: does KDE's own signal for a changed brightness come
+    /// through this file's way in - the match rule, Bus::read, properties_changed, what on_session looks for? The
+    /// owner's hand on the slider is learned from that signal alone, and until 2026-11-13 only made-up messages had
+    /// gone through it (the Rust version had then run ten days without one "owner set" line). Moves the brightness
+    /// by 20 of 10000 and back, without the OSD. Screen off only: the running service has no light average then and
+    /// learns nothing from it, the backlight stays dark (bl_power) and nobody sees it.
+    /// Run like live above, with tests::live_echo.
+    #[test]
+    #[ignore]
+    fn live_echo() {
+        assert!(!Wl::open().unwrap().screen_on(), "screen on: the running service would learn this as the owner's choice");
+        let mut ses = Bus::session().unwrap();
+        ses.add_match(BRIGHTNESS_MATCH).unwrap();
+        let Val::Int(b0) = ses.get(KDE, KDE_PATH, KDE_IFACE, "Brightness").unwrap() else { panic!("Brightness is not a number") };
+        let step = if b0 > 5000 { -20 } else { 20 };
+        // both calls before any assert: the brightness is back where it was whatever comes of it
+        let seen: Vec<(i64, Vec<i64>)> = [b0 + step, b0]
+            .into_iter()
+            .map(|want| {
+                ses.send(KDE, KDE_PATH, KDE_IFACE, "SetBrightness", &[Arg::I32(want as i32), Arg::U32(SUPPRESS_OSD)]).unwrap();
+                (want, echoes(&mut ses, want, 5000))
+            })
+            .collect();
+        for (want, got) in seen {
+            println!("SetBrightness {want}: PropertiesChanged says {got:?}");
+            assert!(got.last().is_some_and(|b| (b - want).abs() <= 8), "no echo of {want}"); // +-8 as on_brightness
+        }
+    }
+
+    /// The brightnesses KDE announces, read as on_session reads them, up to the one that is `want` (+-8) or until `ms`
+    /// have passed.
+    fn echoes(ses: &mut Bus, want: i64, ms: u64) -> Vec<i64> {
+        let end = Instant::now() + std::time::Duration::from_millis(ms);
+        let mut seen = Vec::new();
+        loop {
+            while let Some(m) = ses.pending.pop_front() {
+                if m.kind != SIGNAL || m.member != "PropertiesChanged" || m.path != KDE_PATH {
+                    continue;
+                }
+                let Some((iface, props)) = properties_changed(&m) else { continue };
+                for (k, v) in props {
+                    if let (KDE_IFACE, "Brightness", Val::Int(b)) = (iface.as_str(), k.as_str(), v) {
+                        seen.push(b);
+                        if (b - want).abs() <= 8 {
+                            return seen;
+                        }
+                    }
+                }
+            }
+            let left = end.saturating_duration_since(Instant::now()).as_millis() as i32;
+            let mut fd = libc::pollfd { fd: ses.fd(), events: libc::POLLIN, revents: 0 };
+            if left == 0 || unsafe { libc::poll(&mut fd, 1, left) } <= 0 {
+                return seen;
+            }
+            let m = ses.read().unwrap();
+            ses.pending.push_back(m);
+        }
     }
 }

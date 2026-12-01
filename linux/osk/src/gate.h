@@ -51,6 +51,7 @@ public:
     qint64 msSinceAppTouch() const { return m_clock.elapsed() - m_lastAppTouch; }
     qint64 silentMs() const { return m_clock.elapsed() - m_lastEvent; }
     QString textWid() const { return m_textWid; }          // window of the focused text-input surface
+    QString textWin() const { return m_textWin; }          // the same window as "class|desktop file"
     QString confirmedWid() const { return m_confirmedWid; } // window of the last tap-confirmed show
     // the input method was activated by KWin itself (tray "show virtual keyboard", KWin's own text
     // fields): no client text-input traffic around it and no app touch. Not when KWin activated it for
@@ -125,7 +126,7 @@ private:
     Tap m_tap;
     QList<Touch> m_recent;                    // the last few touches anywhere, oldest first
     QHash<QString, int> m_managed;            // wid -> managed(): 1 / 0 / -1 asking
-    QString m_textWid, m_confirmedWid;
+    QString m_textWid, m_textWin, m_confirmedWid;
     bool m_alive = false;
     bool m_checking = false;                  // an isEffectLoaded/loadEffect round trip is in flight
     bool m_loadRefused = false;               // KWin refused the plugin (rebuild after a KWin upgrade)

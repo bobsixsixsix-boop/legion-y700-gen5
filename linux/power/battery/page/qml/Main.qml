@@ -10,10 +10,12 @@
 // plot moves up with it. Portrait (1002 x 1572): one Flickable, margin 32, plot 260 (at least 240); the
 // detail is a whole page pushed over it.
 //
-// Motion: the segmented block slides 180 ms; the detail comes in from +24 px with a fade in 220 ms and goes
-// out in 160 ms; presses scale. A range switch and a rotation change everything at once. No timers here
-// (the chart's read-out fade is a one-shot animation), nothing loops.
+// Motion: the segmented block slides 250 ms; the detail comes in from +24 px with a fade in 220 ms and goes
+// out in 160 ms; presses scale to 0.97 (Press.qml). Every duration is times `k`, the system's animation speed
+// (Kirigami's longDuration: 200 ms at 1x, 0 = instant). A range switch and a rotation change everything at
+// once. No timers here (the chart's read-out fade is a one-shot animation), nothing loops.
 import QtQuick
+import org.kde.kirigami as Kirigami
 import "Fmt.js" as Fmt
 
 Window {
@@ -26,6 +28,7 @@ Window {
     height: Screen.height
 
     readonly property bool landscape: width > height
+    readonly property real k: Kirigami.Units.longDuration / 200
 
     // backend.data converts the whole report to JS on every read; read it once per change, here only
     readonly property var doc: backend.data
@@ -133,22 +136,22 @@ Window {
     ParallelAnimation {
         id: enterAnim
         NumberAnimation {
-            target: root; property: "dOpacity"; to: 1; duration: 220
+            target: root; property: "dOpacity"; to: 1; duration: 220 * root.k
             easing.type: Easing.Bezier; easing.bezierCurve: [0.23, 1, 0.32, 1, 1, 1]
         }
         NumberAnimation {
-            target: root; property: "dShift"; to: 0; duration: 220
+            target: root; property: "dShift"; to: 0; duration: 220 * root.k
             easing.type: Easing.Bezier; easing.bezierCurve: [0.23, 1, 0.32, 1, 1, 1]
         }
     }
     ParallelAnimation {
         id: exitAnim
         NumberAnimation {
-            target: root; property: "dOpacity"; to: 0; duration: 160
+            target: root; property: "dOpacity"; to: 0; duration: 160 * root.k
             easing.type: Easing.Bezier; easing.bezierCurve: [0.23, 1, 0.32, 1, 1, 1]
         }
         NumberAnimation {
-            target: root; property: "dShift"; to: 24; duration: 160
+            target: root; property: "dShift"; to: 24; duration: 160 * root.k
             easing.type: Easing.Bezier; easing.bezierCurve: [0.23, 1, 0.32, 1, 1, 1]
         }
         onFinished: root.lastItem = null
@@ -200,17 +203,15 @@ Window {
         property string label: ""
         property real dim: 1
         height: 64
-        scale: hrTap.pressed ? 0.98 : 1
-        Behavior on scale {
-            NumberAnimation { duration: 120; easing.type: Easing.Bezier; easing.bezierCurve: [0.23, 1, 0.32, 1, 1, 1] }
-        }
+        scale: hrTap.pressed ? 0.97 : 1
+        Press on scale {}
         Rectangle {
             anchors.fill: parent
-            radius: 4
+            radius: 12
             color: Qt.rgba(1, 1, 1, 0.06)
             opacity: hrTap.pressed ? 1 : 0
             Behavior on opacity {
-                NumberAnimation { duration: 120; easing.type: Easing.Bezier; easing.bezierCurve: [0.23, 1, 0.32, 1, 1, 1] }
+                NumberAnimation { duration: 120 * Kirigami.Units.longDuration / 200; easing.type: Easing.Bezier; easing.bezierCurve: [0.23, 1, 0.32, 1, 1, 1] }
             }
         }
         Text {

@@ -147,7 +147,11 @@ def load_inputs(from_dir: Optional[str], now: Optional[float], tz_offset: Option
 
 
 def health_pct(bat: LiveBattery) -> Optional[int]:
-    """charge_full / charge_full_design in whole percent (half up), None when either is missing."""
+    """Firmware state_of_health (%) when present (1..150), else charge_full / charge_full_design in whole percent
+    (half up), None when neither is available."""
+    soh = bat.state_of_health
+    if soh is not None and 1 <= soh <= 150:
+        return int(soh)
     cf, cfd = bat.charge_full_uah, bat.charge_full_design_uah
     if not cf or not cfd or cf <= 0 or cfd <= 0:
         return None

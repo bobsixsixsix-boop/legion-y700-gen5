@@ -8,6 +8,9 @@
 #   /usr/local/share/applications/y700-control-center.desktop     (hidden; lets KWin give it org_kde_kwin_fake_input
 #                                                                  for the back key: X-KDE-Wayland-Interfaces)
 #   /usr/local/share/y700-control-center/tests/{capseq.py,detail.py,blur-flicker.sh,blur-trace.sh}   the live-screen
+#   /usr/local/share/y700-control-center/tests/motion-test.sh + motion/tst_*.qml   the motion pieces' own test
+#   /usr/local/share/y700-control-center/tests/sheet-live.{sh,py}   the curtain's motion on the real screen (a tool)
+#                                                                  (11-13, offscreen: Press.qml, Settle.qml)
 #   /usr/local/bin/y700-capseq + y700-capseq.desktop             blur test (README「下拉模糊闪烁」): a copy of python3
 #                                                                  that KWin lets take screenshots (X-KDE-DBUS-Restricted-Interfaces)
 #   /usr/local/bin/y700-ftouch + y700-ftouch.desktop             the gesture bed's fake finger, with the fake_input
@@ -36,6 +39,16 @@ install -D -m 644 "$SRC/tests/capseq.py" /usr/local/share/y700-control-center/te
 install -D -m 644 "$SRC/tests/detail.py" /usr/local/share/y700-control-center/tests/detail.py
 install -D -m 755 "$SRC/tests/blur-flicker.sh" /usr/local/share/y700-control-center/tests/blur-flicker.sh
 install -D -m 755 "$SRC/tests/blur-trace.sh" /usr/local/share/y700-control-center/tests/blur-trace.sh
+# the curtain's motion on the real screen, read off the trace (no verdict: the tool for looking, tests/sheet-live.sh)
+install -D -m 755 "$SRC/tests/sheet-live.sh" /usr/local/share/y700-control-center/tests/sheet-live.sh
+install -D -m 644 "$SRC/tests/sheet-live.py" /usr/local/share/y700-control-center/tests/sheet-live.py
+# the motion pieces' own test (offscreen qmltestrunner; y700-checklist reads its verdict and asks for a rerun when
+# the installed QML is not the one it tested): sh /usr/local/share/y700-control-center/tests/motion-test.sh
+install -D -m 755 "$SRC/tests/motion-test.sh" /usr/local/share/y700-control-center/tests/motion-test.sh
+rm -rf /usr/local/share/y700-control-center/tests/motion
+for f in "$SRC"/tests/motion/tst_*.qml; do
+    install -D -m 644 "$f" "/usr/local/share/y700-control-center/tests/motion/$(basename "$f")"
+done
 install -m 755 "$(readlink -f "$(command -v python3)")" /usr/local/bin/y700-capseq
 printf '[Desktop Entry]\nType=Application\nName=y700-capseq\nComment=y700 frame-sequence capture (a copy of python3 that KWin lets take screenshots)\nExec=/usr/local/bin/y700-capseq\nNoDisplay=true\nX-KDE-DBUS-Restricted-Interfaces=org.kde.KWin.ScreenShot2\n' \
     > /usr/local/share/applications/y700-capseq.desktop

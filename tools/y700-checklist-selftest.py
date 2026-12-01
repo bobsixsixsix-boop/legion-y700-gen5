@@ -221,15 +221,49 @@ def bt_journal(cmd):
     return 1, "" if "-q" in cmd or "cat" in cmd else "-- No entries --", ""
 
 
+# `NetworkManager --print-config` on the tablet after linux/net/90-y700-wifi-stable-mac.conf went in (11-21 02:56):
+# its section headers in that order and our key; the other keys left out, [other-1] stands for a section another
+# conf file names (masked when it was read)
+NM_CONFIG = ("# NetworkManager configuration: /etc/NetworkManager/NetworkManager.conf\n\n[main]\n\n[ifupdown]\n\n"
+             "[keyfile]\n\n[logging]\n\n[device]\n\n[other-1]\n\n[connection]\n\n"
+             "[connection-y700-wifi-stable-mac]\nwifi.cloned-mac-address=stable\n")
+
+
+# `y700-desktopmode status` with a mouse connected and the KDE desktop up (linux/desktopmode, 11-24)
+DM_STATUS = ("devices: 1 mouse, 0 keyboard\nwant: desktop (on-screen keyboard pop-ups off)\n"
+             "now: desktop (kwin-tablet=false shellbar=off panels=1 edge=right cards=off notifications=plasmashell "
+             "plugins-off=y700-taskswitcher osk-noauto=yes)\nswitching: no")
+
+
 def fake_run_rc(cmd, user=False, timeout=20):
     """run_rc(): the report (check_battery_diag, 10-30) answers from S - stdout "report", exit status "report_rc"
     (None = run_rc's backstop timeout), stderr "report_err" - and records who ran it, how, for how long"""
+    if cmd[:1] == ["/usr/local/bin/y700-desktopmode"]:   # check_desktop_mode (11-24): S["dm_status"] = (rc, out, err)
+        S.setdefault("dm_calls", []).append((cmd, user, timeout))
+        return S.get("dm_status", (0, DM_STATUS, ""))
     if "/usr/local/bin/y700-battery-report" in cmd:
         S.setdefault("report_calls", []).append((cmd, user, timeout))
         rc = S.get("report_rc", 0)
         return rc, "" if rc is None else S.get("report", report_doc()), S.get("report_err", "")
     if cmd[:3] == ["journalctl", "-k", "-b"] and mod.BT_GREP in cmd:   # check_bt_firmware (11-05)
         return bt_journal(cmd)
+    if cmd[:3] == ["journalctl", "-k", "-b"] and mod.KSPLAT_GREP in cmd:   # check_kernel_splats (11-13)
+        if "ksplat_rc" in S:
+            return S["ksplat_rc"], "", S.get("ksplat_err", "")
+        hit = [l for l in S.get("ksplat_log", "").splitlines() if re.search(mod.KSPLAT_GREP, l)]   # journalctl's own -g
+        return (0, "\n".join(hit), "") if hit else (1, "", "")
+    if cmd[:3] == ["journalctl", "-k", "-b"] and mod.FDT_GREP in cmd:   # check_frame_done (11-21)
+        if "fdt_rc" in S:
+            return S["fdt_rc"], "", S.get("fdt_err", "")
+        hit = ["[dpu error]enc35 frame done timeout"] * S.get("fdt_n", 0) + ["[dpu error]vblank timeout: 0"] * S.get("vbt_n", 0)
+        return (0, "\n".join(hit), "") if hit else (1, "", "")
+    if cmd == ["NetworkManager", "--print-config"]:   # check_wifi_mac (11-21)
+        return S.get("nm_rc", 0), S.get("nm_config", NM_CONFIG), S.get("nm_err", "")
+    if cmd[:2] == ["journalctl", "-b"] and mod.KWIN_BLURFAIL in cmd:   # check_kwin_blur_fail (11-13)
+        if "kwinblur_rc" in S:
+            return S["kwinblur_rc"], "", S.get("kwinblur_err", "")
+        n = S.get("kwinblur_n", 0)
+        return (0, "\n".join([mod.KWIN_BLURFAIL] * n), "") if n else (1, "", "")
     return 0, fake_run(cmd, user, timeout), ""
 
 
@@ -240,8 +274,10 @@ def fake_run(cmd, user=False, timeout=20):
             return builtins.open(tr(cmd[1]), encoding="utf-8").read().strip()
         except OSError:
             return ""
-    if cmd[0] == "pidof":
-        return S.get("pids", {}).get(cmd[1], "")
+    if cmd[:3] == ["stat", "-c", "%a %G"]:   # check_video_hint (11-20): mode and group of the kernel's cap knob
+        return S.get("stat", {}).get(cmd[3], "")
+    if cmd[0] == "pidof":      # several names: their pids in one line, like pidof
+        return " ".join(p for p in (S.get("pids", {}).get(n, "") for n in cmd[1:]) if p)
     if cmd[0] == "dpkg-query":
         return S.get("pkgs", {}).get(cmd[-1], "1.0")
     if c.startswith("journalctl --list-boots -o json"):
@@ -302,6 +338,10 @@ def fake_run(cmd, user=False, timeout=20):
         return S.get("stage_loaded", "b true")
     if cmd[0] == "busctl" and "isEffectLoaded" in cmd and "y700_stagecorners" in cmd:   # check_stage's corners (11-09)
         return S.get("corners_loaded", "b true")
+    if cmd[0] == "busctl" and "isEffectLoaded" in cmd and "y700_longpress" in cmd:   # check_longpress (11-14)
+        return S.get("lp_loaded", "b true")
+    if cmd[0] == "busctl" and "get-property" in cmd and "loadedEffects" in cmd:   # check_rotate (11-13)
+        return S.get("loaded_effects", 'as 2 "blur" "slide"')
     if cmd[0] == "busctl" and "isScriptLoaded" in cmd and "y700-split" in cmd:   # check_split (11-10)
         return S.get("split_loaded", "b true")
     if cmd[0] == "busctl" and "introspect" in cmd and "/org/y700/StageCorners" in cmd:   # check_split: the effect's methods
@@ -334,6 +374,8 @@ def fake_run(cmd, user=False, timeout=20):
         return S.get("gs_fails", "0")
     if cmd[0] == "sh" and "pulse event connection" in c:   # check_speaker_guard (11-03): its last word on the events
         return S.get("sg_conn", "watching the default output, the speaker sinks and their streams")
+    if cmd[0] == "sh" and "-u y700-rotsync" in c:         # check_rotsync (11-13): its last applied / failed line
+        return S.get("rs_last", "DSI-1 3 applied")
     if cmd[0] == "sh" and "-u y700-refresh-auto" in c:    # check_refresh_auto (11-03): its last word on KWin's events
         return S.get("ra_kwin", "watching KWin screen events")
     if cmd[0] == "sh" and "KWin screen events" in c:      # check_autobright (11-03): its last word on KWin's events
@@ -348,6 +390,8 @@ def fake_run(cmd, user=False, timeout=20):
         return fake_gpu_journal(c)
     if cmd[0] == "sh" and "dpkg --compare-versions" in c:   # check_libcamera: Ubuntu's candidate newer than ours (10-29)
         return S.get("lc_newer", "")
+    if cmd[0] == "sh" and '"org.kde.klipper"' in c:       # check_klipper (11-14): the process that owns org.kde.klipper
+        return S.get("klipper_owner", "y700-klipper")
     if cmd[0] == "sh":
         return "0"
     if cmd[:2] == ["apt-mark", "showhold"]:
@@ -865,6 +909,8 @@ check("S21d edge script off + no fake_input grant -> one WARN naming both", has(
       and has(out, "WARN", "缺 fake_input"))
 out = ts(files={CC_UNIT: "[Unit]\n", CC_DESK: GOOD_DESK}, blur_loaded="b false")
 check("S21e blur effect not loaded -> WARN", has(out, "WARN", "模糊特效 blur 没加载"))
+out = ts(files={"/home/user/.config/systemd/user/y700-control-center.service": "[Unit]\n", CC_DESK: GOOD_DESK})
+check("S21l modern layout without retired y700-cc-pull -> still checks gestures and OK", has(out, "OK", "控制中心手势就绪"), out)
 
 # ---- S43a-k Stage Manager (linux/stage, 11-08): y700-stage loaded, its BuildId's folder there, Active vs the last line, QML errors
 STAGE_DIR = "/home/user/.local/share/kwin/scripts/y700-stage"
@@ -947,6 +993,114 @@ check("S43w2 old in the session, the new one installed -> WARN: re-login only", 
 out = split(corners_api="")
 check("S43x the effect not loaded (no object) -> OK, no effect line", has(out, "OK", "分屏就绪") and not has(out, "WARN", "圆角"), out)
 
+# ---- S43y the screen's turn (11-13): of the two effects, the one kwinrc enables that has a stamp; the stamp against
+# kwin-wayland ("1.0" in this tree), that effect loaded (the friend's also under a temporary y700_st_<time>), nothing
+# else that turns the screen loaded beside it
+ST_STAMP = "/usr/local/share/y700-screentransform/kwin-version"
+ROTATE_STAMP = "/usr/local/share/y700-rotate/kwin-version"
+def rotate(stamps=None, on=("y700_screentransform",), effects=("blur", "y700_screentransform")):
+    base_tree(); archived(); state(prev_boot=PREV_ID)
+    for p, v in (stamps if stamps is not None else {ST_STAMP: "1.0", ROTATE_STAMP: "1.0"}).items():
+        put(p, v)
+    S["kread"] = {f"{i}Enabled": "true" if i in on else "false" for i in ("y700_screentransform", "y700_rotate2")}
+    S["loaded_effects"] = f"as {len(effects)} " + " ".join(f'"{e}"' for e in effects)
+    return run_main()[1]
+out = rotate(stamps={})
+check("S43y1 never installed (no stamp) -> no line", not any("转屏" in l for l in out), out)
+out = rotate()
+check("S43y2 the friend's on and loaded, ours installed but off and unloaded, KWin's own not -> OK naming his",
+      has(out, "OK", "转屏特效就绪（y700_screentransform 已加载") and not has(out, "WARN", "转屏"), out)
+out = rotate(effects=("blur", "y700_st_154012"))
+check("S43y2b his loaded under a temporary name (a rebuild into a running KWin) -> OK", has(out, "OK", "转屏特效就绪"), out)
+out = rotate(on=("y700_rotate2",), effects=("y700_rotate2",))
+check("S43y2c ours on and loaded (switched back) -> OK naming ours", has(out, "OK", "转屏特效就绪（y700_rotate2 已加载"), out)
+out = rotate(stamps={ST_STAMP: "1.0"}, on=("y700_rotate2",), effects=("blur",))
+check("S43y2d ours on but never installed (no stamp), his installed but off -> no line", not any("转屏" in l for l in out), out)
+out = rotate(on=())
+check("S43y2e both off (removed in kwinrc, files left) -> no line", not any("转屏" in l for l in out), out)
+out = rotate(stamps={ST_STAMP: "0.9\n"})
+check("S43y3 stamp from another KWin -> WARN naming the effect, both versions and its journal tag, nothing else",
+      has(out, "WARN", "转屏特效 y700_screentransform 是为 KWin 0.9 编的，现在是 1.0")
+      and has(out, "WARN", "journalctl -t y700-screentransform") and not has(out, "OK", "转屏"), out)
+out = rotate(effects=("blur", "y700_rotate2"))
+check("S43y4 his on but not loaded (ours is) -> WARN not loaded, not 'both'",
+      has(out, "WARN", "y700_screentransform 没加载") and not has(out, "WARN", "同时加载") and not has(out, "OK", "转屏"), out)
+out = rotate(effects=("y700_screentransform", "screentransform"))
+check("S43y5 KWin's own effect loaded beside it -> WARN", has(out, "WARN", "和 screentransform 同时加载着")
+      and not has(out, "OK", "转屏"), out)
+out = rotate(effects=("y700_st_154012", "y700_rotate2"))
+check("S43y6 ours loaded beside his -> WARN naming ours", has(out, "WARN", "和 y700_rotate2 同时加载着")
+      and not has(out, "OK", "转屏"), out)
+out = rotate(effects=("y700_stagecorners",))
+check("S43y7 his on, not loaded; a y700_st... name that is not a temp copy does not count -> WARN with his rebuild",
+      has(out, "WARN", "y700_screentransform 没加载") and has(out, "WARN", "y700-screentransform/install.sh"), out)
+out = rotate(on=("y700_rotate2",), effects=("y700_st_154012",))
+check("S43y8 ours on, not loaded; his temp copy is no stand-in for ours -> WARN not loaded, then nothing",
+      has(out, "WARN", "y700_rotate2 没加载") and has(out, "WARN", "install-rotate.sh"), out)
+# ---- S43r a wake without a spin (11-13, the friend's rotsync): unit there and enabled, running, not restarting, its
+# last line from y700-keeprot not a refusal by KWin; disabled (its undo) or never installed says nothing
+RS = {"/home/user/.config/systemd/user/y700-rotsync.service": "[Service]\nExecStart=/usr/local/bin/y700-rotsync\n"}
+out = ts()
+check("S43r1 never installed -> no line", not any("亮屏不乱转" in l for l in out), out)
+out = ts(files=RS)
+check("S43r2 installed, running, applied -> OK", has(out, "OK", "亮屏不乱转在跑") and not has(out, "WARN", "亮屏不乱转"), out)
+out = ts(files=RS, rs_last="DSI-1 0 sent")
+check("S43r3 the last a turn handed over -> OK", has(out, "OK", "亮屏不乱转在跑"), out)
+out = ts(files=RS, enabled={"y700-rotsync.service": "disabled"})
+check("S43r4 disabled (its undo) -> no line", not any("亮屏不乱转" in l for l in out), out)
+out = ts(files=RS, active={"y700-rotsync.service": "failed"})
+check("S43r5 failed (DSI-1 not found, restarts used up) -> WARN with the state and the reinstall",
+      has(out, "WARN", "亮屏不乱转（y700-rotsync）是 failed") and has(out, "WARN", "y700-rotsync/install.sh")
+      and not has(out, "OK", "亮屏不乱转"), out)
+out = ts(files=RS, nrestarts={"y700-rotsync.service": "6"})
+check("S43r6 6 automatic restarts -> WARN", has(out, "WARN", "自动重启了 6 次") and not has(out, "OK", "亮屏不乱转"), out)
+out = ts(files=RS, rs_last="DSI-1 3 failed")
+check("S43r7 KWin refused the start's rotation -> WARN", has(out, "WARN", "KWin 没接受 y700-keeprot 交的方向"), out)
+out = ts(files=RS, rs_last="failure: output is disabled")
+check("S43r8 a refusal later (stderr reason) -> WARN", has(out, "WARN", "KWin 没接受"), out)
+out = ts(files=RS, rs_last="ERROR timed out")
+check("S43r9 the journal read fails -> OK", has(out, "OK", "亮屏不乱转在跑"), out)
+# ---- S43lp two fingers held = a right click (11-14, the friend's y700-longpress): stamp and kwinrc key both there ->
+# the stamp against kwin-wayland ("1.0" here), then loaded; either one gone (its --remove takes both) says nothing
+LP = {"/usr/local/share/y700-longpress/kwin-version": "1.0"}
+out = ts()
+check("S43lp1 never installed (no stamp) -> no line", not any("双指长按" in l for l in out), out)
+out = ts(files=LP)
+check("S43lp2 installed for this KWin, loaded -> OK", has(out, "OK", "双指长按右键已加载") and not has(out, "WARN", "双指长按"), out)
+out = ts(files={"/usr/local/share/y700-longpress/kwin-version": "0.9\n"})
+check("S43lp3 built for another KWin (the apt hook's rebuild failed) -> WARN naming both versions and the journal tag",
+      has(out, "WARN", "双指长按右键是为 KWin 0.9 编的，现在是 1.0") and has(out, "WARN", "journalctl -t y700-longpress")
+      and not has(out, "OK", "双指长按"), out)
+out = ts(files=LP, lp_loaded="b false")
+check("S43lp4 right version, not loaded -> WARN re-login", has(out, "WARN", "y700_longpress）没加载")
+      and not has(out, "OK", "双指长按"), out)
+out = ts(files=LP, kread={"y700_longpressEnabled": "false"})
+check("S43lp5 stamp left but kwinrc key off -> no line", not any("双指长按" in l for l in out), out)
+# ---- S43kl the clipboard manager (11-14, linux/clipboard): unit there and enabled -> who owns org.kde.klipper, the
+# service state, then restarts; on a failure the libklipper6 it was built against vs now ("1.0" here)
+KL = {"/home/user/.config/systemd/user/y700-klipper.service": "[Service]\nExecStart=/usr/local/libexec/y700-klipper\n",
+      "/usr/local/share/y700-klipper/libklipper-version": "1.0\n"}
+out = ts()
+check("S43kl1 not installed (no unit) -> no line", not any("剪贴板" in l for l in out), out)
+out = ts(files=KL)
+check("S43kl2 running, owns the name -> OK", has(out, "OK", "剪贴板管家在跑") and not has(out, "WARN", "剪贴板"), out)
+out = ts(files=KL, enabled={"y700-klipper.service": "disabled"})
+check("S43kl3 the owner switched it off -> no line", not any("剪贴板" in l for l in out), out)
+out = ts(files=KL, active={"y700-klipper.service": "failed"}, klipper_owner="")
+check("S43kl4 failed, same libklipper6 -> WARN with the journal", has(out, "WARN", "y700-klipper 是 failed，没人管剪贴板")
+      and has(out, "WARN", "journalctl --user -b -u y700-klipper") and not has(out, "WARN", "升到了")
+      and not has(out, "OK", "剪贴板"), out)
+out = ts(files=KL, active={"y700-klipper.service": "failed"}, klipper_owner="", pkgs={"libklipper6": "2.0"})
+check("S43kl5 failed after a libklipper6 update -> WARN naming both versions and install.sh",
+      has(out, "WARN", "libklipper6 从 1.0 升到了 2.0") and has(out, "WARN", "y700-klipper/install.sh"), out)
+out = ts(files=KL, active={"y700-klipper.service": "inactive"}, klipper_owner="plasmashell")
+check("S43kl6 a panel's applet owns the name, ours stepped aside -> OK naming it",
+      has(out, "OK", "剪贴板由 plasmashell 管着") and not has(out, "WARN", "剪贴板"), out)
+out = ts(files=KL, nrestarts={"y700-klipper.service": "5"})
+check("S43kl7 running but restarted 5 times -> WARN", has(out, "WARN", "自动重启了 5 次") and not has(out, "OK", "剪贴板"), out)
+out = ts(files=KL, klipper_owner="")
+check("S43kl8 active but nobody owns the name -> WARN", has(out, "WARN", "y700-klipper 是 active，没人管剪贴板"), out)
+
 # ---- S21f-j the curtain's live-screen blur test (10-22): its tools (the grants live in desktop files) and the last result
 BLUR_SH = "/usr/local/share/y700-control-center/tests/blur-flicker.sh"
 BLUR_TOOLS = {BLUR_SH: "#!/bin/sh\n", "/usr/local/bin/y700-capseq": "", "/usr/local/bin/y700-ftouch": "",
@@ -1011,6 +1165,25 @@ check("S22f service running, nobody holds it -> WARN", has(out, "WARN", "在 没
 out = ts(files=SB_FULL, active={**SB_QUIET, "y700-shellbar.service": "inactive"}, enabled={"y700-shellbar.service": "disabled"},
          bus_list="org.freedesktop.Notifications 196383 plasmashell user :1.3762 user@1000.service - -")
 check("S22g service not running (phase 3 not yet) -> plasmashell's name is no WARN", not has(out, "WARN", "手里"), [l for l in out if "dock" in l])
+# S22m-q the status bar's background apps (11-15): with TrayMenu.qml installed, y700-appquit must know --plan and
+# the running shellbar must own a StatusNotifierHost name
+SB_TRAY = {**SB_FULL, "/usr/local/share/y700-shellbar/qml/TrayMenu.qml": "Window {}\n"}
+AQ = "/usr/local/libexec/y700-appquit"
+AQ_NEW = "#!/usr/bin/env python3\n# y700-appquit --plan ...: only print what it would do\n"
+AQ_OLD = "#!/usr/bin/env python3\n# y700-appquit PID[_WINPID...]\n"
+SB_BUS_HOST = ("org.freedesktop.Notifications 4321 y700-shellbar user :1.9 y700-shellbar.service - -\n"
+               "org.kde.StatusNotifierHost-4321 4321 y700-shellbar user :1.9 y700-shellbar.service - -")
+SB_LINES = lambda out: [l for l in out if "dock" in l]
+out = ts(files={**SB_TRAY, AQ: AQ_NEW}, active=SB_QUIET, bus_list=SB_BUS_HOST)
+check("S22m tray bar, new appquit, our host -> OK", has(out, "OK", "状态栏与 dock 就绪"), SB_LINES(out))
+out = ts(files={**SB_TRAY, AQ: AQ_OLD}, active=SB_QUIET, bus_list=SB_BUS_HOST)
+check("S22n tray bar, old appquit -> WARN", has(out, "WARN", "y700-appquit 不认 --plan"), SB_LINES(out))
+out = ts(files=SB_TRAY, active=SB_QUIET, bus_list=SB_BUS_HOST)
+check("S22o tray bar, no appquit at all -> WARN", has(out, "WARN", "y700-appquit 不认 --plan"), SB_LINES(out))
+out = ts(files={**SB_TRAY, AQ: AQ_NEW}, active=SB_QUIET)
+check("S22p tray bar running without a tray host -> WARN", has(out, "WARN", "状态栏没占 org.kde.StatusNotifierHost"), SB_LINES(out))
+out = ts(files={**SB_FULL, AQ: AQ_OLD}, active=SB_QUIET)
+check("S22q no tray bar (before 11-15) -> old appquit, no host: still OK", has(out, "OK", "状态栏与 dock 就绪"), SB_LINES(out))
 # S22h-l the tray (the dock's stage 4, 10-23): with TrayTile.qml installed the control centre must own
 # org.kde.StatusNotifierHost-<pid>, and kded6's watcher must be on the bus
 TRAY_QML = "/usr/local/share/y700-control-center/qml/TrayTile.qml"
@@ -1053,9 +1226,27 @@ check("S12o kwin maps current files only (a deleted memfd is not a library) -> O
 out = kwin_maps(GATE_SO + " (deleted)")
 check("S12p gate plugin replaced under KWin -> WARN re-login, no generic line", has(out, "WARN", "键盘门卫特效换了新版")
       and not has(out, "WARN", "被升级替换掉的库") and not has(out, "OK", "KWin 用的都是"))
+out = kwin_maps(GATE_SO.replace("y700_oskgate", "y700_longpress") + " (deleted)")
+check("S12p2 long-press plugin replaced under KWin (11-14) -> its own re-login WARN, no generic line",
+      has(out, "WARN", "双指长按右键换了新版") and not has(out, "WARN", "被升级替换掉的库")
+      and not has(out, "WARN", "键盘门卫特效换了新版"), out)
 out = kwin_maps("/usr/lib/aarch64-linux-gnu/libQt6Gui.so.6.10.2 (deleted)", "/usr/lib/aarch64-linux-gnu/libQt6Core.so.6.10.2 (deleted)")
 check("S12q Qt replaced by an upgrade -> one WARN naming both", has(out, "WARN", "2 个被升级替换掉的库") and has(out, "WARN", "libQt6Core")
       and not has(out, "WARN", "键盘门卫特效换了新版"))
+ROT_DIR = "/usr/lib/aarch64-linux-gnu/qt6/plugins/kwin/effects/plugins/"
+out = kwin_maps(ROT_DIR + "y700_rotate.so (deleted)", ROT_DIR + "y700_rotate2.so")
+check("S12q2 an earlier build of the screen's turn, unloaded and unlinked (11-13: the fix went in as y700_rotate2) -> OK, no re-login line",
+      has(out, "OK", "KWin 用的都是当前装着的") and not has(out, "WARN", "KWin 还"), out)
+out = kwin_maps(ROT_DIR + "y700_rotate2.so (deleted)")
+check("S12q3 the current build replaced under its own name -> WARN re-login, naming it",
+      has(out, "WARN", "1 个被升级替换掉的库") and has(out, "WARN", "y700_rotate2.so"), out)
+out = kwin_maps(ROT_DIR + "y700_rotate.so (deleted)", ROT_DIR + "y700_rotate2.so (deleted)", ROT_DIR + "y700_st_154012.so (deleted)")
+check("S12q4 the friend's rebuild in as a temporary copy (unlinked at once), earlier builds unloaded -> OK",
+      has(out, "OK", "KWin 用的都是当前装着的") and not has(out, "WARN", "KWin 还"), out)
+out = kwin_maps(ROT_DIR + "y700_rotate2.so", ROT_DIR + "y700_screentransform.so (deleted)", "/usr/lib/aarch64-linux-gnu/libQt6Core.so.6.10.2 (deleted)")
+check("S12q5 the tablet on 11-13 (ours unloaded but still there, his replaced by the apt hook's rebuild) plus Qt replaced"
+      " -> WARN names Qt only", has(out, "WARN", "1 个被升级替换掉的库") and has(out, "WARN", "libQt6Core")
+      and not has(out, "WARN", "y700_screentransform"), out)
 out = ts()
 check("S12r kwin_wayland not running -> no KWin-library line", not has(out, "OK", "KWin 用的都是") and not has(out, "WARN", "KWin 还"))
 # a headless test KWin (chrome-vp9-check.sh, 10-23) is the newest kwin_wayland, first in pidof's list: the session
@@ -1136,7 +1327,7 @@ check("S12w5 two session KWins and another user's -> the session one started las
       and has(out, "WARN", "wiliwili") and not has(out, "WARN", "claude-desktop"), out)
 
 # ---- S12x-z the self-built wiliwili carries our four patches (10-21): one marker string per patch in the binary
-WW_MARKS = (b"Video mirror order: {}", b"WILIWILI_DRM_RENDER_NODE", b"/y700-video", b"Wayland: Lost the connection to the compositor")
+WW_MARKS = (b"Mirror stall: {}", b"WILIWILI_DRM_RENDER_NODE", b"/y700-video", b"Wayland: Lost the connection to the compositor")
 def ww_binary(*marks):
     return ts(files={"/usr/local/bin/wiliwili": b"\x7fELF\x02\x01\x01" + b"\0".join(marks) + b"\0" * 64})
 out = ww_binary(*WW_MARKS)
@@ -1144,15 +1335,20 @@ check("S12x all four markers -> OK", has(out, "OK", "wiliwili 带着我们的 4 
 out = ww_binary(*WW_MARKS[:3])
 check("S12y rebuilt without the GLFW patch -> WARN naming only it", has(out, "WARN", "缺 1 个我们的补丁")
       and has(out, "WARN", "wiliwili-glfw-wayland-disconnect.patch") and not has(out, "WARN", "zero-copy"), out)
+# 11-15: a rebuild with 2f5e7e2's mirror patch (race, no stall switch) carries "Video mirror order" and "Mirror race"
+out = ww_binary(b"Video mirror order: {}", b"Mirror race: {}", *WW_MARKS[1:])
+check("S12y2 rebuilt with the older mirror patch (2f5e7e2) -> WARN naming the mirror patch", has(out, "WARN", "缺 1 个我们的补丁")
+      and has(out, "WARN", "wiliwili-prefer-mainland-mirrors.patch"), out)
 out = ts()
 check("S12z no self-built wiliwili -> no wiliwili line", not has(out, "OK", "wiliwili 带着") and not has(out, "WARN", "wiliwili 缺"))
 
 # ---- S13 wireless CarPlay (linux/carplay): the real launcher and hotspot drop-in from the repo, the MFi coprocessor
-# node /dev/i2c-99; busy (livi-core up) -> gst-host's environ checked
+# node /dev/i2c-99; busy (livi-core up) -> video process's environ/maps checked (livi-output since 10.5.0, livi-gst-host before)
 GST_SO = "/usr/local/lib/y700-carplay/y700-gst-colorimetry.so"
 LOCKOUT = "/etc/NetworkManager/conf.d/99-livi-ap-unmanaged.conf"
 AWAKE_STAMP = "/run/user/1000/y700-carplay-frames"
-GST_LOG = "/home/user/.config/LIVI/log/gst-host.log"
+GST_LOG = "/home/user/.config/LIVI/log/output.log"
+OLD_GST_LOG = "/home/user/.config/LIVI/log/gst-host.log"   # 10.3.0's
 AP_UNIT = "/etc/systemd/system/livi-wifi-ap.service"   # as LIVI 9.4.0 writes it (its template, user filled in)
 AP_UNIT_TEXT = ("[Unit]\nDescription=LIVI wireless projection AP (early boot)\n\n[Service]\nType=simple\n"
                 "Environment=SUDO_USER=%s\nExecStart=/usr/local/sbin/livi-helperd --wifi-ap\n")
@@ -1164,7 +1360,7 @@ def kwin_rules(rule=LIVI_RULE, listed="y700-chatgpt-max,y700-livi-fullscreen"):
 SYS_WL = "/usr/lib/aarch64-linux-gnu/libwayland-client.so.0.24.0"
 PS_HOOK = "/etc/NetworkManager/dispatcher.d/90-y700-carplay-ps"   # ps-restore's second half (10-24)
 PS_PENDING = "/run/y700-carplay/ps-pending-wlp1s0"
-def carplay(busy=False):
+def carplay(busy=False, video="livi-output"):
     base_tree(); archived(); state(prev_boot=PREV_ID)
     put("/usr/local/bin/y700-carplay", builtins.open(realos.path.join(LIVI_SRC, "y700-carplay"), "rb").read())
     put("/etc/systemd/system/livi-wifi-ap.service.d/y700.conf", builtins.open(realos.path.join(LIVI_SRC, "livi-wifi-ap-y700.conf"), "rb").read())
@@ -1175,14 +1371,15 @@ def carplay(busy=False):
     put("/usr/bin/kde-inhibit", "bin")
     kwin_rules()
     if busy:
-        S["pids"] = {"livi-core": "4100", "livi-gst-host": "4242"}
+        S["pids"] = {"livi-core": "4100", video: "4242"}
         S["active"]["livi-wifi-ap.service"] = "active"; S["power_save"] = "Power save: off"   # AP mode has no power save
         put("/proc/4242/environ", f"HOME=/root\0LIVI_GST_PRELOAD={GST_SO}\0LD_PRELOAD={GST_SO}\0")
         put("/proc/4242/maps", f"ffff8a000000-ffff8a001000 r-xp 00000000 103:05 1234 {GST_SO}\n"
                                f"ffff8b000000-ffff8b010000 r-xp 00000000 103:05 77 {SYS_WL}\n")
         # keep_awake: its loop's stamp, the phone's frames 3 s ago, the holder up for 2 min (time.time(), not NOW:
         # S13 runs a while after the selftest starts and these are compared with the clock)
-        put(AWAKE_STAMP, "", mtime=time.time() - 4); put(GST_LOG, "[cp_screen] recv 0x7a000001: in=150\n", mtime=time.time() - 3)
+        put(AWAKE_STAMP, "", mtime=time.time() - 4)
+        put(GST_LOG if video == "livi-output" else OLD_GST_LOG, "[cp_screen] recv 0x7a000001: in=150\n", mtime=time.time() - 3)
         S["holder"], S["held_s"] = "4300", "120"
 def cp(lines):
     return [l for l in lines if "CarPlay：" in l or "CarPlay 就绪" in l or "「CarPlay」" in l]
@@ -1447,6 +1644,28 @@ carplay(busy=True); put(GST_LOG, "x\n", mtime=time.time() - 120); S["aa_ss"], S[
 rc, out = run_main()
 check("S13q12 AA session, no holder yet -> note only", has(out, "OK", "Android Auto 连着，保持亮屏还没接上")
       and not has(out, "WARN", "CarPlay"), cp(out))
+# 10.5.0 renamed gst-host to output (11-14): 10.3.0's gst-host.log stays behind, stale, next to a fresh output.log; a
+# rollback to 10.3.0 runs livi-gst-host and writes gst-host.log again
+carplay(busy=True); put(OLD_GST_LOG, "x\n", mtime=time.time() - 3600)
+rc, out = run_main()
+check("S13q13 fresh output.log next to a stale gst-host.log -> frames on, OK 屏幕保持亮着",
+      has(out, "OK", "手机画面在来，屏幕保持亮着") and not has(out, "WARN", "CarPlay"), cp(out))
+carplay(busy=True); put(GST_LOG, "x\n", mtime=time.time() - 120); put(OLD_GST_LOG, "x\n", mtime=time.time() - 3600)
+rc, out = run_main()
+check("S13q14 both logs stale, holder still there -> WARN 还没放", has(out, "WARN", "秒没发画面，保持亮屏却还没放"), cp(out))
+carplay(busy=True, video="livi-gst-host")
+rc, out = run_main()
+check("S13q15 rolled back to 10.3.0 (livi-gst-host, gst-host.log) -> OK, frames on, the library checked in 4242",
+      has(out, "OK", "手机画面在来，屏幕保持亮着") and not has(out, "WARN", "CarPlay"), cp(out))
+carplay(busy=True, video="livi-gst-host"); put("/proc/4242/maps", "ffff8a000000-ffff8a001000 r-xp 00000000 103:05 99 x\n")
+rc, out = run_main()
+check("S13q16 rolled back, livi-gst-host without the library -> WARN 4242", has(out, "WARN", "4242 没加载色彩修正库"), cp(out))
+# the launcher's keep_awake and the checklist must read the same log: a rename upstream that only one of them follows
+# keeps the panel from staying lit (launcher) or reports a held panel as wrong (checklist)
+_launcher = builtins.open(realos.path.join(LIVI_SRC, "y700-carplay"), encoding="utf-8").read()
+_frames = re.findall(r'frames="\$\{XDG_CONFIG_HOME:-\$HOME/\.config\}(/LIVI/log/[^"]+)"', _launcher)
+check("S13q17 launcher's keep_awake log is the checklist's first OUTPUT_LOGS",
+      len(_frames) == 1 and mod.OUTPUT_LOGS[0] == "/home/user/.config" + _frames[0], (_frames, mod.OUTPUT_LOGS))
 
 # ---- S14 LIVI version baseline: /opt/livi -> livi-9.4.0; an old state without the key -> INFO once (and --save keeps it);
 # a different version -> CHANGED; the same -> silent
@@ -1497,6 +1716,7 @@ out = ts(files=RA, ra_kwin="no KWin screen events (the compositor closed the con
 check("S15i KWin's events lost and not back -> WARN", has(out, "WARN", "刷新率守护收不到 KWin 的熄屏事件"), out)
 out = ts(files=RA, ra_kwin="KWin screen events back")
 check("S15j lost and back again -> no WARN", not has(out, "WARN", "刷新率"), out)
+
 # ---- S16 volume keys (linux/audio): kded6 must have waited for the Lenovo tuning sink; no drop-in, a timed-out or
 # missing wait, or the guard having had to restart kded6 -> WARN; the owner's own default kept -> OK
 rc, out = fine()
@@ -1606,6 +1826,66 @@ check("S18j running Chrome browser without it -> WARN", has(out, "WARN", "正在
 rc, out = bfs(wrapper=False, launcher="", desk="")
 check("S18h undone (no wrapper, no feature anywhere) -> silent", not any("新帧源" in l for l in out))
 
+# ---- S18k-o Chrome's touch UI (linux/display/chrome-touch-ui.py, 11-13): silent until a launcher has the switch; then
+# every Chrome Exec line of the three launchers and the running browser process (not its children) must carry it
+TOUCH = " --top-chrome-touch-ui=enabled"
+def touch(launcher=TOUCH, desk=TOUCH, procs=()):
+    base_tree(); archived(); state(prev_boot=PREV_ID)
+    put("/home/user/.local/share/applications/google-chrome.desktop",
+        "[Desktop Entry]\n" + CHROME_EXEC.replace(" --ozone", launcher + " --ozone").format("")
+        + "[Desktop Action new-window]\n" + CHROME_EXEC.replace(" --ozone", launcher + " --ozone").format(""))
+    put("/home/user/Desktop/google-chrome.desktop", "[Desktop Entry]\n" + CHROME_EXEC.replace(" --ozone", desk + " --ozone").format(""))
+    for i, cmd in enumerate(procs):     # running Chrome processes
+        put(f"/proc/{4300 + i}/cmdline", cmd); LINKS[f"/proc/{4300 + i}/exe"] = "/opt/google/chrome/chrome"
+    return run_main()
+rc, out = touch(launcher="", desk="")
+check("S18k not installed -> no line", not any("触摸界面" in l for l in out))
+rc, out = touch(procs=["/opt/google/chrome/chrome" + TOUCH + " --ozone-platform=wayland ",
+                       "/opt/google/chrome/chrome --type=renderer --lang=zh-CN "])
+check("S18l launchers and the browser carry it (a renderer does not) -> OK", has(out, "OK", "Chrome 用触摸界面启动")
+      and not has(out, "WARN", "触摸界面"), out)
+rc, out = touch(desk="")
+check("S18m the desktop icon's Exec without it -> WARN names it", has(out, "WARN", "~/Desktop/google-chrome.desktop 有启动行不带")
+      and not has(out, "WARN", "applications/google-chrome"), out)
+rc, out = touch(procs=["/opt/google/chrome/chrome --ozone-platform=wayland "])
+check("S18n the running browser without it -> WARN reopen, no rerun hint", has(out, "WARN", "正在跑的 Chrome 没带")
+      and not has(out, "WARN", "重跑 linux/display/chrome-touch-ui.py"), out)
+rc, out = touch(launcher=" --top-chrome-touch-ui=auto", desk="")
+check("S18o only another value (auto) -> silent", not any("触摸界面" in l for l in out))
+
+# ---- S18p-u Chrome's launcher (linux/display/chrome-launcher/, 11-16): with Chrome installed, ours must sit at
+# /opt/google/chrome/google-chrome, dpkg must hold the diversion to google-chrome.distrib, and that file must exist;
+# silent without Chrome, or after install.sh --undo left its marker
+CL_DST, CL_DIV = "/opt/google/chrome/google-chrome", "/opt/google/chrome/google-chrome.distrib"
+def launcher(chrome=True, ours=True, diverted=True, distrib=True, undone=False):
+    base_tree(); archived(); state(prev_boot=PREV_ID)
+    if chrome:
+        put("/opt/google/chrome/chrome", "")
+        put(CL_DST, "#!/bin/bash\n# y700-chrome-launcher (2026-11-16)\n. \"$real\"\n" if ours
+            else '#!/bin/bash\nexport CHROME_WRAPPER="`readlink -f "$0"`"\nexec -a "$0" "$HERE/chrome" "$@"\n')
+    if distrib:
+        put(CL_DIV, "#!/bin/bash\n")
+    # another package's diversion first, so the triplet walk has to step past it
+    put("/var/lib/dpkg/diversions", "/usr/bin/foo\n/usr/bin/foo.real\nbar\n"
+        + (f"{CL_DST}\n{CL_DIV}\n:\n" if diverted else ""))
+    if undone:
+        put("/var/lib/y700/chrome-launcher.undone", "")
+    return run_main()
+rc, out = launcher(chrome=False, ours=False, diverted=False, distrib=False)
+check("S18p no Chrome -> no line", not any("启动脚本" in l for l in out))
+rc, out = launcher()
+check("S18q ours + diversion + distrib -> OK", has(out, "OK", "Chrome 不管从哪个入口开都带") and not has(out, "WARN", "启动脚本"), out)
+rc, out = launcher(ours=False, diverted=False, distrib=False)
+check("S18r Google's launcher, nothing diverted -> WARN install, exit 10", has(out, "WARN", "官方启动脚本外面没套")
+      and has(out, "WARN", "dpkg 没登记") and rc == 10, out)
+rc, out = launcher(diverted=False)
+check("S18s ours but no diversion -> WARN names it", has(out, "WARN", "dpkg 没登记")
+      and not has(out, "WARN", "官方启动脚本外面没套") and not has(out, "WARN", "不在"), out)
+rc, out = launcher(distrib=False)
+check("S18t ours, distrib gone -> WARN", has(out, "WARN", "google-chrome.distrib 不在"), out)
+rc, out = launcher(ours=False, diverted=False, undone=True)
+check("S18u undone (Google's launcher back, marker) -> silent", not any("启动脚本" in l for l in out))
+
 # ---- S19 (10-19 audit) a file read in main() itself, outside guard(), that fails between exists() and open() - the
 # ath12k version while CarPlay's settle reloads the module, a permission or a decode error - must cost one WARN, not
 # the whole run (main()'s except printed a lone ERROR line, exit 1, and --save did not happen); an iw that timed out
@@ -1690,7 +1970,7 @@ check("S20e launcher overwritten -> WARN names it", has(out, "WARN", "Moonlight 
 # override and the desktop icon must be the deb's entry with the IME switches on its Exec line; a running ChatGPT
 # browser process without them is a WARN, a child process (--type=) is not "running"
 CG_SYS = "[Desktop Entry]\nName=ChatGPT\nExec=chatgpt %U\nIcon=chatgpt\nType=Application\nMimeType=x-scheme-handler/codex;\n"
-CG_FLAGS = "--ozone-platform=wayland --enable-wayland-ime --wayland-text-input-version=3"
+CG_FLAGS = "--ozone-platform=wayland --enable-wayland-ime --wayland-text-input-version=3 --enable-features=WaylandExternalBeginFrameSource"
 CG_GOOD = CG_SYS.replace("Exec=chatgpt %U", "Exec=chatgpt " + CG_FLAGS + " %U")
 def chatgpt(sys_entry=CG_SYS, override=CG_GOOD, desk=CG_GOOD, running=None):
     base_tree(); archived(); state(prev_boot=PREV_ID)
@@ -1867,8 +2147,8 @@ def gpu_lines(out):
 rc, out = gpu()
 check("S28a no hangs since the last --save -> OK over both boots kept, exit 0",
       has(out, "OK", "以来 GPU 没有卡死（查了 2 次开机的内核日志）") and not has(out, "WARN", "GPU 卡死") and rc == 0, gpu_lines(out))
-check("S28a the repo's drirc -> OK names chrome, ChatGPT and steamwebhelper, same list as the repo's",
-      has(out, "OK", "chrome、ChatGPT、steamwebhelper 走 zink（/etc/drirc，和仓库的名单一致）") and not has(out, "WARN", "/etc/drirc"))
+check("S28a the repo's drirc -> OK names chrome, ChatGPT, steamwebhelper, claude-desktop and antigravity, same list as the repo's",
+      has(out, "OK", "chrome、ChatGPT、steamwebhelper、claude-desktop、antigravity 走 zink（/etc/drirc，和仓库的名单一致）") and not has(out, "WARN", "/etc/drirc"))
 rc, out = gpu(CHATGPT_1019, drirc=DRIRC_CHROME_ONLY)
 show("S28b hangs in the previous boot, drirc without ChatGPT", out)
 check("S28b hang in an earlier boot after checked_at -> WARN naming each program by its executable, with its boot, exit 10",
@@ -1877,9 +2157,13 @@ check("S28b hang in an earlier boot after checked_at -> WARN naming each program
 check("S28b hint: add them to /etc/drirc like ChatGPT, README section named",
       has(out, "WARN", "ChatGPT、steamwebhelper 还走 freedreno GL：照 ChatGPT 的做法在 /etc/drirc 加一段 executable=\"ChatGPT\"")
       and has(out, "WARN", "README『Chrome 让 GPU 卡死』"), gpu_lines(out))
-check("S28b drirc without ChatGPT / steamwebhelper -> its own WARN naming both, with how to roll one back for real",
-      has(out, "WARN", "/etc/drirc 里没有 ChatGPT、steamwebhelper→zink") and has(out, "WARN", "仓库 linux/gpu/drirc 和体检的 DRIRC_ZINK 都删掉它")
+check("S28b drirc without ChatGPT / steamwebhelper / claude-desktop / antigravity -> its own WARN naming all, with how to roll one back for real",
+      has(out, "WARN", "/etc/drirc 里没有 ChatGPT、steamwebhelper、claude-desktop、antigravity→zink") and has(out, "WARN", "仓库 linux/gpu/drirc 和体检的 DRIRC_ZINK 都删掉它")
       and not has(out, "OK", "走 zink（/etc/drirc"))
+rc, out = gpu(drirc="<!-- bad -- comment -->" + DRIRC_CHROME_ONLY)
+check("S28_xml malformed XML comment (-- inside comment) -> Mesa rejects file, checklist WARNs loudly",
+      has(out, "WARN", "/etc/drirc 里没有 chrome、ChatGPT、steamwebhelper、claude-desktop、antigravity→zink") and rc == 10,
+      [l for l in out if "/etc/drirc" in l])
 rc, out = gpu([(t - 70000, b, m) for t, b, m in CHATGPT_1019])
 check("S28c hangs before checked_at -> not reported, OK", has(out, "OK", "以来 GPU 没有卡死") and not has(out, "WARN", "GPU 卡死")
       and rc == 0, gpu_lines(out))
@@ -2831,6 +3115,10 @@ rc, out, ml = magic(**{"/usr/local/sbin/y700-extra-modules": None})
 check("S41h the loader missing, the rule present -> WARN naming install.sh", has(out, "WARN", "少了一个（sh linux/owner-devices/install.sh）") and rc == 10, (rc, ml))
 rc, out, ml = magic(**{"/etc/udev/rules.d/90-y700-magicmouse.rules": None, "/usr/local/sbin/y700-extra-modules": None})
 check("S41i no transition files at all -> the item does not appear", not ml, ml)
+rc, out, ml = magic(**{"/etc/udev/rules.d/90-y700-magicmouse.rules": None, "/usr/local/sbin/y700-extra-modules": None,
+                       "/etc/modprobe.d/hid_magicmouse.conf": "options hid_magicmouse scroll_acceleration=Y\n"})
+check("S41j modern y20+ in-tree layout without y19 transition files -> OK",
+      has(out, "OK", "hid-magicmouse 内核自带（原生内建模式）") and rc == 0, (rc, ml))
 
 # ---- S42a-f Bluetooth firmware (11-05): hci_qca falls back to the chip's ROM firmware when the files are missing and
 # says so only in the kernel log; every setup of the boot must complete with a build version
@@ -2884,6 +3172,570 @@ check("S42j journalctl exit 1 with an error on stderr is a failure (INFO), not '
       has(out, "INFO", "蓝牙固件：查不了，journalctl 没答上来（Failed to open journal") and rc == 0, (rc, bl))
 rc, out, bl = bt(bt_rc=None)
 check("S42k journalctl timed out -> INFO, exit 0", has(out, "INFO", "没答上来（超时）") and rc == 0, (rc, bl))
+
+# ---- S44a-i kernel WARNING / BUG lines of this boot (11-13 review): 36 WARN_ON splats from a probe script and the run was
+# all OK. Counted per boot against the baseline; the lines are the tablet's (kernel 7.3 y21, 11-12 19:50)
+KS_DPU = "WARNING: drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.c:630 at dpu_crtc_debugfs_state_show+0x118/0x128, CPU#%d: cat/%d\n"
+KS_36 = "".join(KS_DPU % (4 + i % 2, 20135 + i) for i in range(36))
+KS_SIG = "WARNING: drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.c:630 at dpu_crtc_debugfs_state_show ×36"
+def ks(log="", save=False, base=None, **kw):
+    base_tree(); archived()
+    state(prev_boot=PREV_ID, **({"ksplat": base} if base is not None else {}))
+    S["ksplat_log"] = log
+    S.update(kw)
+    rc, out = run_main(save=save)
+    return rc, out, [l for l in out if "内核" in l and "告警" in l]
+def saved_ks():
+    return json.loads(builtins.open(tr(mod.STATE), encoding="utf-8").read()).get("ksplat")
+rc, out, kl = ks(save=True)
+check("S44a a clean kernel log (journalctl: exit 1, nothing printed) -> OK, exit 0, the baseline gets this boot's 0",
+      has(out, "OK", "本次开机内核没有 WARNING / BUG / 卡死告警") and rc == 0 and saved_ks() == {"boot8": BOOT8, "n": 0}, (rc, kl, saved_ks()))
+rc, out, kl = ks(KS_36, save=True)
+check("S44b 36 splats, a baseline from before this item -> INFO naming the one signature x36, exit 0, saved",
+      has(out, "INFO", f"本次开机内核已有 36 条告警：记入基线，以后只报新的（{KS_SIG}）") and not has(out, "WARN", "内核")
+      and rc == 0 and saved_ks() == {"boot8": BOOT8, "n": 36}, (rc, kl, saved_ks()))
+rc, out, kl = ks(KS_36, base={"boot8": BOOT8, "n": 36})
+check("S44c the same 36 as the baseline -> OK, exit 0",
+      has(out, "OK", f"自上次体检以来内核没有新告警（本次开机共 36 条，已报过：{KS_SIG}）") and rc == 0, (rc, kl))
+KS_OLD = "WARNING: CPU: 3 PID: 412 at drivers/base/core.c:10 device_del+0x1c/0x2f0\n"
+rc, out, kl = ks(KS_36 + KS_OLD + "watchdog: BUG: soft lockup - CPU#3 stuck for 26s! [kworker/3:1:88]\n" + "foo: DEBUG: bar\n",
+                 base={"boot8": BOOT8, "n": 36})
+check("S44d two more since the baseline (pre-7 WARNING format, a mid-line BUG; a driver's DEBUG: is not one) -> WARN 2 of 38, exit 10",
+      has(out, "WARN", "内核自上次体检以来新报了 2 条告警（本次开机共 38 条：") and has(out, "WARN", "WARNING: drivers/base/core.c:10 device_del ×1")
+      and has(out, "WARN", "最新一条 watchdog: BUG: soft lockup - CPU#3 stuck for 26s!") and rc == 10, (rc, kl))
+rc, out, kl = ks(KS_DPU % (4, 9) * 2, base={"boot8": PREV8, "n": 36})
+check("S44e the baseline's count is another boot's -> both of this boot's are new, WARN", has(out, "WARN", "新报了 2 条告警（本次开机共 2 条") and rc == 10, (rc, kl))
+rc, out, kl = ks(KS_DPU % (4, 9) * 30, base={"boot8": BOOT8, "n": 36})
+check("S44f fewer than the baseline (journald rotated early lines away) -> nothing new, OK", has(out, "OK", "没有新告警（本次开机共 30 条") and rc == 0, (rc, kl))
+rc, out, kl = ks(KS_36, save=True, base={"boot8": BOOT8, "n": 7}, ksplat_rc=1, ksplat_err="Failed to open journal: Permission denied")
+check("S44g journalctl exit 1 with an error on stderr -> INFO, not 'clean'; --save keeps the old count",
+      has(out, "INFO", "内核告警：查不了，journalctl 没答上来（Failed to open journal") and not has(out, "OK", "内核没有")
+      and rc == 0 and saved_ks() == {"boot8": BOOT8, "n": 7}, (rc, kl, saved_ks()))
+rc, out, kl = ks(ksplat_rc=None)
+check("S44h journalctl timed out -> INFO, exit 0", has(out, "INFO", "内核告警：查不了，journalctl 没答上来（超时）") and rc == 0, (rc, kl))
+rc, out, kl = ks("rcu: INFO: rcu_preempt detected stalls on CPUs/tasks:\nINFO: task kworker/u16:3:211 blocked for more than 120 seconds.\n"
+                 "Unable to handle kernel NULL pointer dereference at virtual address 0000000000000008\nInternal error: Oops: 0000000096000004 [#1] SMP\n",
+                 base={"boot8": BOOT8, "n": 0})
+check("S44i an RCU stall, a hung task and an oops each count -> WARN 4", has(out, "WARN", "新报了 4 条告警") and rc == 10, (rc, kl))
+
+# ---- S45a-e tailscaled's journal rate limit (11-13 review no. 4): the drop-in limits nothing until tailscaled has been
+# restarted - journald reads the two links systemd writes at unit start, a daemon-reload leaves them as they were
+TS_LR = "/etc/systemd/system/tailscaled.service.d/y700-lograte.conf"
+TS_LINK = "/run/systemd/units/log-rate-limit-burst:tailscaled.service"
+def tslr(conf=None, link=None):
+    base_tree(); archived(); state(prev_boot=PREV_ID)
+    if conf is not None:
+        put(TS_LR, conf)
+    if link is not None:
+        LINKS[TS_LINK] = link
+    rc, out = run_main()
+    return rc, out, [l for l in out if "日志限速" in l]
+TS_CONF = "# comment: was LogRateLimitBurst=40\n[Service]\nLogRateLimitIntervalSec=10min\nLogRateLimitBurst=60\n"
+rc, out, tl = tslr()
+check("S45a the drop-in is not installed -> no line", not tl and rc == 0, (rc, tl))
+rc, out, tl = tslr(TS_CONF, "60")
+check("S45b installed and journald has the same burst -> OK, exit 0", has(out, "OK", "tailscaled 的日志限速在生效（每 10 分钟 60 行") and rc == 0, (rc, tl))
+rc, out, tl = tslr(TS_CONF)
+check("S45c installed, no link (only daemon-reloaded, 11-13) -> WARN naming the restart, exit 10",
+      has(out, "WARN", "tailscaled 的日志限速没生效（配置 60，journald 拿到的是 没有）") and has(out, "WARN", "restart tailscaled") and rc == 10, (rc, tl))
+rc, out, tl = tslr(TS_CONF, "40")
+check("S45d the file says 60, the running unit still has 40 -> WARN with both", has(out, "WARN", "配置 60，journald 拿到的是 40") and rc == 10, (rc, tl))
+rc, out, tl = tslr("[Service]\nLogRateLimitIntervalSec=10min\n", "60")
+check("S45e the file lost its burst line -> WARN, not OK", has(out, "WARN", "里没有 LogRateLimitBurst= 一行") and not has(out, "OK", "日志限速") and rc == 10, (rc, tl))
+
+# ---- S46a-g frames KWin could not blur this boot (11-13): the curtain's and the dock's slivers, 4 lines a pull and 7 in three app launches
+# before wlblur.h blurFit. Per boot against the baseline, as S44
+def kb(n=0, save=False, base=None, **kw):
+    base_tree(); archived()
+    state(prev_boot=PREV_ID, **({"kwinblur": base} if base is not None else {}))
+    S["kwinblur_n"] = n
+    S.update(kw)
+    rc, out = run_main(save=save)
+    return rc, out, [l for l in out if "模糊失败" in l]
+def saved_kb():
+    return json.loads(builtins.open(tr(mod.STATE), encoding="utf-8").read()).get("kwinblur")
+rc, out, bl = kb(save=True)
+check("S46a none this boot -> OK, exit 0, the baseline gets 0",
+      has(out, "OK", "本次开机 KWin 没有模糊失败的帧") and rc == 0 and saved_kb() == {"boot8": BOOT8, "n": 0}, (rc, bl, saved_kb()))
+rc, out, bl = kb(41, save=True)
+check("S46b 41 from before the fix, no baseline yet -> INFO, exit 0, saved",
+      has(out, "INFO", "本次开机 KWin 已有 41 帧模糊失败：记入基线") and not has(out, "WARN", "模糊失败") and rc == 0
+      and saved_kb() == {"boot8": BOOT8, "n": 41}, (rc, bl, saved_kb()))
+rc, out, bl = kb(41, base={"boot8": BOOT8, "n": 41})
+check("S46c the same 41 as the baseline -> OK", has(out, "OK", "KWin 没有新的模糊失败（本次开机共 41 帧") and rc == 0, (rc, bl))
+rc, out, bl = kb(44, base={"boot8": BOOT8, "n": 41})
+check("S46d three more since -> WARN 3 of 44 naming blurFit and the shellbar rebuild, exit 10",
+      has(out, "WARN", "又有 3 帧模糊失败（本次开机共 44 帧）") and has(out, "WARN", "blurFit") and has(out, "WARN", "连 shellbar 一起重编") and rc == 10, (rc, bl))
+rc, out, bl = kb(2, base={"boot8": PREV8, "n": 41})
+check("S46e the baseline is another boot's -> both are new, WARN", has(out, "WARN", "又有 2 帧模糊失败（本次开机共 2 帧）") and rc == 10, (rc, bl))
+rc, out, bl = kb(5, save=True, base={"boot8": BOOT8, "n": 3}, kwinblur_rc=1, kwinblur_err="Failed to open journal: Permission denied")
+check("S46f journalctl exit 1 with an error -> INFO, not 'none'; --save keeps the old count",
+      has(out, "INFO", "KWin 模糊失败：查不了，journalctl 没答上来（Failed to open journal") and not has(out, "OK", "模糊失败")
+      and rc == 0 and saved_kb() == {"boot8": BOOT8, "n": 3}, (rc, bl, saved_kb()))
+rc, out, bl = kb(kwinblur_rc=None)
+check("S46g journalctl timed out -> INFO, exit 0", has(out, "INFO", "KWin 模糊失败：查不了，journalctl 没答上来（超时）") and rc == 0, (rc, bl))
+
+# ---- S47 the control centre's motion pieces (11-13, linux/controlpanel/y700-control-center/tests/motion-test.sh):
+# the last verdict, stamped with the sha256 (12) of the installed QML dir's *.qml in name order
+MO_DIR = "/usr/local/share/y700-control-center/qml/"
+MO_FILES = {"Tile.qml": "import QtQuick@Item { id: tile }@", "Main.qml": "import QtQuick@Window { id: win }@",
+            "Press.qml": "import QtQuick@Behavior { id: b }@"}
+MO_FILES = {k: v.replace("@", chr(10)) for k, v in MO_FILES.items()}
+MO_HASH = hashlib.sha256("".join(MO_FILES[k] for k in sorted(MO_FILES)).encode()).hexdigest()[:12]
+MO_LAST = "/var/lib/y700/cc-motion-last.txt"
+MO_OK = "2026-11-13 01:36:41 OK: 6 runs (2 pieces at speeds 1, 0.5 and 0)"
+MO_BAD = "2026-11-13 01:40:02 FAIL: press at speed 1: FAIL!  : qmltestrunner::Press::test_2_down_up() down: 163 ms, want about 200 (rc 1)"
+def motion(last=None, files=MO_FILES):
+    fs = {MO_DIR + k: v for k, v in files.items()}
+    if last is not None:
+        fs[MO_LAST] = last + chr(10)
+    return ts(files=fs)
+out = motion()
+check("S47a installed, never run -> INFO", has(out, "INFO", "控制中心动效自检还没跑过"), [l for l in out if "动效" in l])
+out = motion(MO_OK + " qml " + MO_HASH)
+check("S47b last run passed on the installed QML -> OK with its time", has(out, "OK", "控制中心动效") and has(out, "OK", "2026-11-13 01:36:41 通过"),
+      [l for l in out if "动效" in l])
+out = motion(MO_BAD + " qml " + MO_HASH)
+check("S47c last run failed on the installed QML -> WARN quoting the piece", has(out, "WARN", "控制中心动效自检上次没过") and has(out, "WARN", "down: 163 ms"),
+      [l for l in out if "动效" in l])
+out = motion(MO_BAD + " qml 84dc3714714d")
+check("S47d stale FAIL from the QML before -> INFO rerun naming both, no WARN", has(out, "INFO", "不是现在装的 QML") and has(out, "INFO", MO_HASH)
+      and has(out, "INFO", "84dc3714714d") and not has(out, "WARN", "动效"), [l for l in out if "动效" in l])
+out = motion(MO_OK + " qml " + MO_HASH, files=dict(MO_FILES, **{"Tile.qml": MO_FILES["Tile.qml"] + "// edited" + chr(10)}))
+check("S47e one QML file edited since the run -> INFO rerun, not OK", has(out, "INFO", "不是现在装的 QML") and not has(out, "OK", "动效"),
+      [l for l in out if "动效" in l])
+out = motion(MO_OK + " qml " + MO_HASH, files={"Main.qml": MO_FILES["Main.qml"]})
+check("S47f no Press.qml installed (a control centre from before 11-13) -> no motion line", not any("动效" in l for l in out))
+
+# ---- S48 the battery page's look and motion numbers (11-13, linux/power/battery/page/tests/motion-test.sh): the last
+# verdict, stamped with the sha256 (12) of the installed page (its QML is compiled in)
+BP_BIN = "/usr/local/libexec/y700-battery-page"
+BP_ELF = "\x7fELF fake battery page\n"
+BP_HASH = hashlib.sha256(BP_ELF.encode()).hexdigest()[:12]
+BP_LAST = "/var/lib/y700/batpage-motion-last.txt"
+BP_OK = "2026-11-13 03:10:22 OK: the lines of 5 files, 3 runs (1 piece(s) at speeds 1, 0.5 and 0)"
+BP_BAD = "2026-11-13 02:49:57 FAIL: no Press.qml in /root/src/y700-battery-page/qml (a page from before 11-13)"
+def bpm(last=None, page=BP_ELF):
+    files = {} if page is None else {BP_BIN: page}
+    if last is not None:
+        files[BP_LAST] = last + "\n"
+    return ts(files=files)
+out = bpm()
+check("S48a installed, never run -> INFO", has(out, "INFO", "电池页圆角和动效自检还没跑过"), [l for l in out if "电池页圆角" in l])
+out = bpm(BP_OK + " page " + BP_HASH)
+check("S48b last run passed on the installed page -> OK with its time", has(out, "OK", "电池页圆角和动效")
+      and has(out, "OK", "2026-11-13 03:10:22 通过"), [l for l in out if "电池页圆角" in l])
+out = bpm(BP_BAD + " page " + BP_HASH)
+check("S48c last run failed on the installed page -> WARN quoting why", has(out, "WARN", "电池页圆角和动效自检上次没过")
+      and has(out, "WARN", "no Press.qml"), [l for l in out if "电池页圆角" in l])
+out = bpm(BP_BAD + " page ae6daa8b8a7b")
+check("S48d stale FAIL from the page before -> INFO rerun naming both, no WARN", has(out, "INFO", "不是现在装的页面")
+      and has(out, "INFO", BP_HASH) and has(out, "INFO", "ae6daa8b8a7b") and not has(out, "WARN", "电池页圆角"),
+      [l for l in out if "电池页圆角" in l])
+out = bpm(BP_OK + " page " + BP_HASH, page=None)
+check("S48e no page installed -> no line", not any("电池页圆角" in l for l in out))
+
+# ---- S49 the shell's motion numbers (11-13): the installed shellbar's QML lines, read each run. Fed the repo's own
+# QML, so a change there that breaks one of the rules fails here before it is installed
+SM_DIR = "/usr/local/share/y700-shellbar/qml/"
+SM_SRC = realos.path.join(HERE, "..", "linux", "dock", "y700-shellbar", "qml")
+SM_FILES = {realos.path.basename(f): builtins.open(f, encoding="utf-8", newline="").read() for f in realglob.glob(SM_SRC + "/*.qml")}
+SM_CC = "/usr/local/share/y700-control-center/qml/Press.qml"
+SM_CC_SRC = builtins.open(realos.path.join(HERE, "..", "linux", "controlpanel", "y700-control-center", "qml", "Press.qml"),
+                          encoding="utf-8", newline="").read()
+def shm(files=SM_FILES, cc=SM_CC_SRC, **edit):
+    fs = {SM_DIR + k: v for k, v in files.items() if k not in edit}
+    fs.update({SM_DIR + k: v for k, v in edit.items() if v is not None})
+    if cc is not None:
+        fs[SM_CC] = cc
+    return [l for l in ts(files=fs) if "Dock 动效" in l]
+def sm_swap(name, old, new, count=1):
+    assert SM_FILES[name].count(old) >= count, (name, old)
+    return SM_FILES[name].replace(old, new, count)
+out = shm()
+check("S49a the repo's QML installed -> OK", has(out, "OK", "Dock 动效（抽屉开合 300 ms") and not has(out, "WARN", "Dock 动效"), out)
+out = shm(**{"Press.qml": None})
+check("S49b a shellbar from before 11-13 (no Press.qml) -> WARN reinstall", has(out, "WARN", "11-13 之前的 QML") and has(out, "WARN", "install.sh"), out)
+out = shm(**{"Dock.qml": sm_swap("Dock.qml", "duration: 250 * win.k;", "duration: 250;")})
+check("S49c one duration not times the speed -> WARN naming the file and line", has(out, "WARN", "Dock.qml 第 ")
+      and has(out, "WARN", "没乘系统动画速度") and not has(out, "WARN", "Banners.qml"), out)
+out = shm(**{"Banners.qml": sm_swap("Banners.qml", "scale: pillTap.pressed ? 0.97 : 1\n                            Press on scale {}",
+                                    "scale: pillTap.pressed ? 0.96 : 1\n                            Behavior on scale { NumberAnimation { duration: 160 * win.k } }")})
+check("S49d the pill back on its own 0.96 -> WARN", has(out, "WARN", "没都用 Press.qml 的 0.97 按压") and not has(out, "WARN", "没乘"), out)
+out = shm(**{"Banners.qml": sm_swap("Banners.qml", "interval: Math.ceil(240 * win.k)", "interval: 240")})
+check("S49e the banners' linger timer fixed at 240 -> WARN", has(out, "WARN", "linger 定时器没跟系统动画速度"), out)
+out = shm(**{"AppGrid.qml": sm_swap("AppGrid.qml", "duration: 300 * win.k; easing.type: Easing.BezierSpline; easing.bezierCurve: [0.23, 1, 0.32, 1, 1, 1]",
+                                    "duration: (win.r.gridOpen ? 240 : 180) * win.k; easing.type: Easing.BezierSpline; easing.bezierCurve: [0.23, 1, 0.32, 1, 1, 1]")})
+check("S49f the drawer back on 240 / 180 -> WARN", has(out, "WARN", "抽屉开合不是 300 ms") and not has(out, "WARN", "没乘"), out)
+out = shm(cc=SM_CC_SRC.replace("0.30, 1, 1, 1]", "0.31, 1, 1, 1]"))
+check("S49g Press.qml's code differs from the control centre's -> WARN", has(out, "WARN", "和控制中心那份不一样"), out)
+out = shm(cc="// another header\n" + SM_CC_SRC)
+check("S49h only the comments differ -> OK", has(out, "OK", "Dock 动效") and not has(out, "WARN", "Dock 动效"), out)
+out = shm(cc=None)
+check("S49i no control centre installed -> the rest still checked, OK", has(out, "OK", "Dock 动效"), out)
+out = shm(**{"Dock.qml": sm_swap("Dock.qml", " * win.k", "", 6)})
+check("S49j six lines off -> WARN lists four and counts the rest", has(out, "WARN", "另有 2 处"), out)
+out = shm(files={})
+check("S49k no shellbar installed -> no line", out == [], out)
+
+# ---- S50 the task switcher's motion numbers (11-13): the installed effect's ui/ files, read each run. Fed the repo's
+# own, so a change there that breaks one of the rules fails here before it is installed
+TM_DIR = "/home/user/.local/share/kwin/effects/y700-taskswitcher/contents/ui/"
+TM_SRC = realos.path.join(HERE, "..", "linux", "gesture", "taskswitcher", "ui")
+TM_FILES = {n: builtins.open(realos.path.join(TM_SRC, n), encoding="utf-8", newline="").read()
+            for n in ("TaskSwitcher.qml", "StackCard.qml", "stack.js")}
+def tsm(**edit):
+    fs = {TM_DIR + k: v for k, v in TM_FILES.items() if k not in edit}
+    fs.update({TM_DIR + k: v for k, v in edit.items() if v is not None})
+    return [l for l in ts(files=fs) if "多任务卡片动效" in l]
+def tm_swap(name, old, new, count=1):
+    assert TM_FILES[name].count(old) >= count, (name, old)
+    return TM_FILES[name].replace(old, new, count)
+out = tsm()
+check("S50a the repo's ui/ installed -> OK (the ticker's clock and the 3 s bar are not motion)",
+      has(out, "OK", "多任务卡片动效（「清除全部」按压 0.90 / 0.97") and not has(out, "WARN", "多任务卡片动效"), out)
+out = tsm(**{"TaskSwitcher.qml": tm_swap("TaskSwitcher.qml", "readonly property real speed: Kirigami.Units.longDuration / 200", "")})
+check("S50b an effect from before 11-13 (no speed) -> WARN reinstall, log in again", has(out, "WARN", "11-13 之前的界面文件")
+      and has(out, "WARN", "install.sh") and has(out, "WARN", "重新登录") and len(out) == 1, out)
+out = tsm(**{"TaskSwitcher.qml": tm_swap("TaskSwitcher.qml", "duration: 200 * root.speed;", "duration: 200;")})
+check("S50c one duration not times the speed -> WARN naming the file and line", has(out, "WARN", "TaskSwitcher.qml 第 ")
+      and has(out, "WARN", "没乘系统动画速度") and not has(out, "WARN", "StackCard.qml"), out)
+out = tsm(**{"StackCard.qml": tm_swap("StackCard.qml", "duration: 160 * card.speed", "duration: 160")})
+check("S50d the same in the card -> WARN names StackCard.qml", has(out, "WARN", "StackCard.qml 第 "), out)
+out = tsm(**{"TaskSwitcher.qml": tm_swap("TaskSwitcher.qml", "sp.step(dt, reduced, speed)", "sp.step(dt, reduced)")})
+check("S50e the springs stepped without the speed -> WARN", has(out, "WARN", "弹簧没接系统动画速度"), out)
+out = tsm(**{"TaskSwitcher.qml": tm_swap("TaskSwitcher.qml", "? (root.clearArmed ? 0.97 : 0.90) : 1", "? 0.94 : 1")})
+check("S50f the clear button back on 0.94 -> WARN", has(out, "WARN", "按压不是 0.90 / 0.97") and not has(out, "WARN", "没乘"), out)
+out = tsm(**{"TaskSwitcher.qml": tm_swap("TaskSwitcher.qml", "[0.25, 0.45, 0.30, 1, 1, 1] : [0.25, 0.45, 0.35, 1, 1, 1]",
+                                         "[0.23, 1, 0.32, 1, 1, 1] : [0.23, 1, 0.32, 1, 1, 1]")})
+check("S50g its press on another curve -> WARN", has(out, "WARN", "不是 vivo 那两条曲线"), out)
+out = tsm(**{"TaskSwitcher.qml": tm_swap("TaskSwitcher.qml", "duration: root.reduced ? 0 : 180 * root.speed", "duration: root.reduced ? 0 : 300 * root.speed")})
+check("S50h the fade-out at the table's 300 ms (KWin cuts it at 200) -> WARN", has(out, "WARN", "淡出不是 180 ms") and not has(out, "WARN", "没乘"), out)
+out = tsm(**{"TaskSwitcher.qml": tm_swap("TaskSwitcher.qml", "duration: 200 * root.speed; easing.type: Easing.BezierSpline; easing.bezierCurve: [0.23, 1, 0.32, 1, 1, 1] } }",
+                                         "duration: 180 * root.speed; easing.type: Easing.OutCubic } }")})
+check("S50i one of the toast's two back on 180 ms OutCubic -> WARN", has(out, "WARN", "提示的进出不是 200 ms"), out)
+out = tsm(**{"stack.js": tm_swap("stack.js", "Math.abs(this.vel) * this.sp", "Math.abs(this.vel)")})
+check("S50j stack.js judging rest on the eye's clock -> WARN", has(out, "WARN", "stack.js 的弹簧不跟系统动画速度"), out)
+out = tsm(**{"StackCard.qml": "// duration: 180\n" + TM_FILES["StackCard.qml"]})
+check("S50k a duration in a comment -> OK", has(out, "OK", "多任务卡片动效") and not has(out, "WARN", "多任务卡片动效"), out)
+out = tsm(**{"TaskSwitcher.qml": tm_swap("TaskSwitcher.qml", " * root.speed", "", 6)})
+check("S50l six lines off -> WARN lists four and counts the rest", has(out, "WARN", "另有 ") and has(out, "WARN", "改回"), out)
+out = tsm(**{"TaskSwitcher.qml": None})
+check("S50m no effect installed -> no line", out == [], out)
+
+# ---- S51a-j the screen's colour (11-18, README「屏幕配色」): KWin's kwinoutputconfig.json must still name the picked ICC.
+# The ICCs are the real ones mkicc.py builds, so S51j also catches mkicc.py and the checklist's hashes drifting apart
+sys.path.insert(0, realos.path.join(HERE, "..", "linux", "display", "color"))
+import mkicc
+ICC_BUILT = {"gen5-natural.icc": mkicc.build("d65"), "gen5-natural-coolwhite.icc": mkicc.build("native"),
+             "gen5-vivid.icc": mkicc.build("d65", 0.35), "gen5-deep.icc": mkicc.build("d65", 0.0, 2.0)}
+def kwin_outputs(src="ICC", icc="gen5-deep.icc", dsi=True):
+    o = {"connectorName": "DSI-1", "colorProfileSource": src, "iccProfilePath": f"{mod.COLOR_DIR}/{icc}" if icc else ""}
+    return json.dumps([{"name": "outputs", "data": ([o] if dsi else []) + [{"connectorName": "DP-1", "colorProfileSource": "sRGB"}]},
+                       {"name": "setups", "data": []}])
+def color(cfg=None, icc_dir=True, drop=(), **files):
+    base_tree(); archived(); state(prev_boot=PREV_ID)
+    if icc_dir:
+        for n, b in ICC_BUILT.items():
+            if n not in drop:
+                put(f"{mod.COLOR_DIR}/{n}", files.get(n, b))
+    put(mod.KWIN_OUTPUTS, kwin_outputs() if cfg is None else cfg)
+    rc, out = run_main()
+    return rc, [l for l in out if "屏幕配色" in l]
+rc, cl = color(icc_dir=False)
+check("S51a no ICC directory (never installed) -> no line", cl == [] and rc == 0, (rc, cl))
+rc, cl = color()
+check("S51b the picked D 深邃 in use -> OK, exit 0", has(cl, "OK", "屏幕配色是定稿的 D 深邃") and len(cl) == 1 and rc == 0, (rc, cl))
+rc, cl = color(kwin_outputs(icc="gen5-natural.icc"))
+check("S51c a trial scheme from the icon -> INFO naming it and the way back, exit 0",
+      has(cl, "INFO", "试用的「A 自然」") and has(cl, "INFO", "y700-color-cycle 4") and rc == 0, (rc, cl))
+rc, cl = color(kwin_outputs(src="sRGB", icc="gen5-deep.icc"))
+check("S51d the icon's 原样 (sRGB, path kept) -> INFO, exit 0", has(cl, "INFO", "现在是「原样」") and rc == 0, (rc, cl))
+rc, cl = color(kwin_outputs(src="sRGB", icc=None))
+check("S51e sRGB with the path emptied (a reset) -> WARN, exit 10", has(cl, "WARN", "屏幕配色丢了") and rc == 10, (rc, cl))
+rc, cl = color(drop=("gen5-deep.icc",))
+check("S51f the ICC KWin names is gone -> WARN", has(cl, "WARN", "读不到了") and rc == 10, (rc, cl))
+rc, cl = color(**{"gen5-deep.icc": ICC_BUILT["gen5-deep.icc"][:-4] + b"\0\0\0\1"})
+check("S51g the ICC was changed -> WARN with its sha", has(cl, "WARN", "不是 mkicc.py 生成的那几个") and rc == 10, (rc, cl))
+rc, cl = color(kwin_outputs(dsi=False))
+check("S51h no DSI-1 in kwinoutputconfig.json -> WARN", has(cl, "WARN", "里没有内屏 DSI-1") and rc == 10, (rc, cl))
+rc, cl = color("{not json")
+check("S51i kwinoutputconfig.json unreadable -> WARN, the run goes on", has(cl, "WARN", "读不了") and rc == 10, (rc, cl))
+import hashlib
+built = {hashlib.sha256(b).hexdigest()[:16]: n for n, b in ICC_BUILT.items()}
+check("S51j the checklist's hashes are exactly what mkicc.py builds, D is the picked one",
+      set(built) == set(mod.COLOR_ICC) and built.get(mod.COLOR_FINAL) == "gen5-deep.icc", (built, mod.COLOR_ICC))
+
+# ---- S52a-k kernel y22's touch refresh (policy 3; linux/kernel-y22/NOTES.md, 2026-11-20): only on a kernel with
+# idle_refresh_touch_ms30; WARN when the kernel is not on 3 or helper.toml's [refresh] saves a policy (helperd writes
+# it at every boot: "auto" = 2). The tablet's helper.toml of 11-20 has [refresh] policy = "auto", hz, ms60, ms30
+HT_OLD = '[battery]\ncharge_limit = 100\n\n[refresh]\npolicy = "auto"\nhz = 120\nms60 = 500\nms30 = 2000\n\n[cpu]\nboost = true\n'
+HT_NEW = '[battery]\ncharge_limit = 100\n\n[refresh]\nhz = 120\nms60 = 500\nms30 = 2000\n\n[cpu]\nboost = true\n'
+RA_OFF = '{\n "enabled": false,\n "base_hz": 164,\n "enter_delay_s": 1.5\n}'   # y22: refresh-auto only logs the foreground
+def touch(policy="3", toml=HT_NEW, y22=True, ra=RA_OFF, ra_state="active", full=False):
+    base_tree(); archived(); state(prev_boot=PREV_ID)
+    if y22:
+        put("/sys/module/msm/parameters/idle_refresh_touch_ms30", "3000\n")
+    put("/sys/module/msm/parameters/idle_refresh_policy", policy + "\n")
+    if toml is not None:
+        put("/etc/tb323fu/helper.toml", toml)
+    if ra is not None:
+        put("/home/user/.config/y700-refresh-auto.json", ra)
+    S.setdefault("active", {})["y700-refresh-auto.service"] = ra_state
+    rc, out = run_main()
+    return (rc, out) if full else (rc, [l for l in out if "触摸刷新率" in l])
+rc, tl = touch(policy="2", toml=HT_OLD, y22=False)
+check("S52a a kernel before y22 -> no line, exit 0", tl == [] and rc == 0, (rc, tl))
+rc, tl = touch()
+check("S52b policy 3, no policy saved -> OK, exit 0", has(tl, "OK", "内核策略 3") and len(tl) == 1 and rc == 0, (rc, tl))
+rc, tl = touch(toml=HT_OLD)
+check("S52c policy = \"auto\" still saved -> WARN naming it, exit 10",
+      has(tl, "WARN", "存着 policy = auto") and not has(tl, "WARN", "不是 3") and rc == 10, (rc, tl))
+rc, tl = touch(policy="2")
+check("S52d the kernel back on policy 2 -> WARN, exit 10", has(tl, "WARN", "内核刷新策略是 2") and rc == 10, (rc, tl))
+rc, tl = touch(toml=None)
+check("S52e no helper.toml -> OK", has(tl, "OK", "内核策略 3") and rc == 0, (rc, tl))
+rc, tl = touch(toml=HT_NEW.replace("boost = true", 'policy = "x"\nboost = true'))
+check("S52f a policy key in another section -> still OK", has(tl, "OK", "内核策略 3") and rc == 0, (rc, tl))
+# S52g-k (11-20, same day): refresh-auto is kept running on y22 for the battery page's foreground log, with
+# "enabled": false; still switching (true, or no key = its default true) while it runs pulls the touch rate down
+rc, tl = touch(ra=RA_OFF.replace("false", "true"))
+check("S52g refresh-auto running with enabled true -> WARN naming it, exit 10",
+      has(tl, "WARN", "refresh-auto 还在按视频切刷新率") and not has(tl, "WARN", "不是 3") and rc == 10, (rc, tl))
+rc, tl = touch(ra=None)
+check("S52h refresh-auto running, no config file (its default: enabled) -> WARN", has(tl, "WARN", "还在按视频切刷新率") and rc == 10, (rc, tl))
+rc, out = touch(ra=RA_OFF.replace("false", "true"), ra_state="inactive", full=True)
+check("S52i refresh-auto stopped -> no conflict (touch OK) but WARN: the foreground log stopped",
+      has(out, "OK", "触摸刷新率：内核策略 3") and has(out, "WARN", "refresh-auto 守护没在跑") and rc == 10, (rc, out))
+rc, out = touch(full=True)
+check("S52j enabled false, running -> the refresh-auto line says it only logs, no WARN",
+      has(out, "OK", "刷新率守护在跑，只记前台应用、不切刷新率") and not has(out, "WARN", "refresh-auto") and rc == 0, (rc, out))
+rc, out = touch(policy="2", toml=HT_OLD, y22=False, ra=None, full=True)
+check("S52k a kernel before y22 -> the old refresh-auto line as before", has(out, "OK", "刷新率守护在跑：基准 120 Hz") and rc == 0, (rc, out))
+
+# ---- S53a-j kernel y23's video hint (patch 1062; linux/kernel-y23/NOTES.md, 2026-11-20): only on a kernel with
+# idle_refresh_cap. The knob must be the desktop user's group's (tmpfiles.d), the running refresh-auto must be the
+# version that reports it (status has "hint_hz", null = its write failed), and a cap in the kernel that is not the
+# daemon's is a WARN: it would hold everything that moves untouched at that rate
+KNOB = "/sys/module/msm/parameters/idle_refresh_cap"
+# S53k-n (11-21): the daemon must also have "covering" in its status (when it has hint_hz at all), and its KWin script
+# must report the covering window and skip KWin's internal windows
+KWIN_RA = 'callDBus(..., "coveringWindow", cls, pid); if (!w.normalWindow || w.skipTaskbar) continue;\n'
+def hint(cap="0", owner="664 user", status=(("hint_hz", 0),), ra_state="active", y23=True, full=False, cov=True, script=KWIN_RA):
+    base_tree(); archived(); state(prev_boot=PREV_ID)
+    if script is not None:
+        put(mod.RA_KWIN_SCRIPT, script)
+    if cov and status:
+        status = (("covering", ["", 0]),) + tuple(status)
+    put("/sys/module/msm/parameters/idle_refresh_touch_ms30", "3000\n")
+    put("/sys/module/msm/parameters/idle_refresh_policy", "3\n")
+    put("/etc/tb323fu/helper.toml", HT_NEW)
+    put("/home/user/.config/y700-refresh-auto.json", RA_OFF)
+    if y23:
+        put(KNOB, cap + "\n")
+        S["stat"] = {KNOB: owner}
+    S.setdefault("active", {})["y700-refresh-auto.service"] = ra_state
+    S["refresh_status"] = refresh_status(base_hz=164, cur_hz=164, **dict(status)) if ra_state == "active" else ""
+    del SLEPT[:]
+    time.sleep = SLEPT.append          # the second look waits 2 s: record instead of waiting
+    try:
+        rc, out = run_main()
+    finally:
+        time.sleep = real_sleep
+    return (rc, out) if full else (rc, [l for l in out if "视频提示" in l])
+rc, hl = hint(y23=False)
+check("S53a a kernel before y23 -> no line, exit 0", hl == [] and rc == 0, (rc, hl))
+rc, out = hint(full=True)
+hl = [l for l in out if "视频提示" in l]
+check("S53b the knob is ours, no video -> OK, the refresh-auto line names the hint, exit 0",
+      has(hl, "OK", "现在没有上限") and len(hl) == 1 and has(out, "OK", "不切刷新率、给内核报全屏视频的帧率") and rc == 0 and SLEPT == [], (rc, hl, SLEPT))
+rc, hl = hint(cap="60", status=(("hint_hz", 60),))
+check("S53c a video playing, the kernel's cap is the daemon's -> OK naming it", has(hl, "OK", "上限 60 Hz") and rc == 0 and SLEPT == [], (rc, hl))
+rc, hl = hint(owner="664 root")
+check("S53d the knob still root's group -> WARN naming it, exit 10", has(hl, "WARN", "权限是 664 root") and rc == 10, (rc, hl))
+rc, out = hint(status=(), full=True)
+hl = [l for l in out if "视频提示" in l]
+check("S53e the daemon before the hint (no hint_hz) -> WARN, its own line as on y22",
+      has(hl, "WARN", "不报视频帧率的旧版") and not has(hl, "WARN", "11-21 以前的版本：") and not has(out, "OK", "给内核报")
+      and has(out, "OK", "只记前台应用、不切刷新率：") and rc == 10, (rc, hl))
+rc, hl = hint(status=(("hint_hz", None),))
+check("S53f the daemon's write failed (hint_hz null) -> WARN", has(hl, "WARN", "写不进内核的视频上限") and not has(hl, "WARN", "留着") and rc == 10, (rc, hl))
+rc, hl = hint(cap="30")
+check("S53g a cap the daemon does not know of -> looked at twice, WARN naming both, exit 10",
+      has(hl, "WARN", "留着视频上限 30 Hz，守护那边是 0") and SLEPT == [2] and rc == 10, (rc, hl, SLEPT))
+rc, out = hint(ra_state="inactive", full=True)
+hl = [l for l in out if "视频提示" in l]
+check("S53h the daemon stopped, no cap left -> no line of its own (the touch check says the daemon is down)",
+      hl == [] and has(out, "WARN", "全屏视频的帧率也没人报给内核") and rc == 10, (rc, hl))
+rc, hl = hint(cap="30", ra_state="inactive")
+check("S53i the daemon stopped and a cap left -> WARN", has(hl, "WARN", "留着视频上限 30 Hz，守护那边是 没在跑") and rc == 10, (rc, hl))
+rc, hl = hint(owner="")
+check("S53j stat says nothing -> WARN, not a crash", has(hl, "WARN", "权限是 ，应为 664 user") and rc == 10, (rc, hl))
+rc, hl = hint(cov=False)
+check("S53k the daemon with the hint but before 11-21 (no covering) -> WARN, exit 10",
+      has(hl, "WARN", "refresh-auto 是 11-21 以前的版本：wiliwili 铺满屏幕但不是当前窗口时") and not has(hl, "WARN", "KWin 脚本") and rc == 10, (rc, hl))
+rc, hl = hint(script='callDBus(..., "coveringWindow", cls, pid); if (!w.normalWindow) continue;\n')
+check("S53l the KWin script of the first 11-21 try (no skipTaskbar) -> WARN naming the script",
+      has(hl, "WARN", "KWin 脚本是 11-21 以前的版本") and not has(hl, "WARN", "refresh-auto 是 11-21") and rc == 10, (rc, hl))
+rc, hl = hint(script=None)
+check("S53m no KWin script -> WARN: no window reports", has(hl, "WARN", "KWin 脚本不在，守护收不到窗口报告") and rc == 10, (rc, hl))
+rc, hl = hint(script=None, ra_state="inactive")
+check("S53n the daemon stopped -> the script is not looked at", hl == [] and rc == 10, (rc, hl))
+
+# ---- S54a-e kernel y24's 1063 (linux/kernel-y24/NOTES.md, 2026-11-21): on y24+ this boot's "frame done timeout" lines
+# are counted, 0 = OK, any = WARN; before y24 they are y23's known false alarm and not looked at
+def fdt(kernel="7.3.0-tb323fu-t52-y24", uptime=None, **s):
+    global KERNEL
+    KERNEL = kernel
+    base_tree(); archived(); state(prev_boot=PREV_ID)
+    if uptime is not None:
+        put("/proc/uptime", f"{uptime:.2f} 1.00\n")
+    S.update(s)
+    try:
+        rc, out = run_main()
+    finally:
+        KERNEL = "7.3.0-rc4-tb323fu-t49-y9"
+    return rc, out, [l for l in out if "frame done" in l]
+rc0, out, fl = fdt()
+check("S54a y24, no line -> OK, the only frame done line", has(fl, "OK", "0 行（y24 的 1063）") and len(fl) == 1, (rc0, fl))
+rc, out, fl = fdt(fdt_n=3)
+check("S54b y24, three lines -> WARN with the count, exit 10", has(fl, "WARN", "有 3 行 frame done timeout") and len(fl) == 1 and rc == 10, (rc, fl))
+rc, out, fl = fdt(kernel="7.3.0-tb323fu-t52-y23", fdt_n=3)
+check("S54c y23 with lines -> nothing said (known false alarm before 1063)", fl == [], (rc, fl))
+rc, out, fl = fdt(fdt_rc=None)
+check("S54d journalctl timed out -> INFO, no crash, exit as with no line",
+      has(fl, "INFO", "查不了，journalctl 没答上来（超时）") and rc == rc0, (rc, rc0, fl))
+rc, out, fl = fdt(kernel="7.3.0-tb323fu-t52-y25", fdt_rc=1, fdt_err="Failed to open journal")
+check("S54e a later kernel, journalctl failed -> INFO naming the error", has(fl, "INFO", "Failed to open journal"), (rc, fl))
+# S54f-h y25's 0216 (linux/kernel-y25/NOTES.md, 2026-11-21): from y25 on "vblank timeout" lines count too; y24's are known
+rc, out, fl = fdt(kernel="7.3.0-tb323fu-t52-y25")
+check("S54f y25, no line -> OK naming both lines and 0216, the only frame done line",
+      has(fl, "OK", "0 行 frame done timeout、0 行 vblank timeout（y25 的 0216）") and len(fl) == 1 and rc == rc0, (rc, rc0, fl))
+rc, out, fl = fdt(kernel="7.3.0-tb323fu-t52-y26", vbt_n=5)
+check("S54g y26, five vblank lines on the first day -> WARN with both counts and the limit, exit 10",
+      has(fl, "WARN", "有 0 行 frame done timeout、5 行 vblank timeout（开机 1 天内 vblank 超过 4 行才算多")
+      and len(fl) == 1 and rc == 10, (rc, fl))
+rc, out, fl = fdt(vbt_n=2)
+check("S54h y24, two vblank lines only -> still OK (not counted before 0216)", has(fl, "OK", "0 行（y24 的 1063）") and rc == rc0, (rc, rc0, fl))
+# S54i-l the 11-24 count (README「内核 y25」): y25's 0216 leaves about one pair of vblank lines a day; up to
+# VBT_DAY_LINES per started day of uptime is OK with the count, more is a WARN, and a frame done line is one at any count
+rc, out, fl = fdt(kernel="7.3.0-tb323fu-t52-y25", vbt_n=2)
+check("S54i y25, a pair on the first day -> OK with the count and the limit, exit as with no line",
+      has(fl, "OK", "0 行 frame done timeout、2 行 vblank timeout（y25 的 0216 之后约一天一对，开机 1 天内超过 4 行才报）")
+      and len(fl) == 1 and rc == rc0, (rc, rc0, fl))
+rc, out, fl = fdt(kernel="7.3.0-tb323fu-t52-y25", fdt_n=1)
+check("S54j y25, one frame done line and no vblank -> WARN", has(fl, "WARN", "有 1 行 frame done timeout、0 行 vblank timeout")
+      and len(fl) == 1, (rc, fl))
+rc, out, fl = fdt(kernel="7.3.0-tb323fu-t52-y25", uptime=2.5 * 86400, vbt_n=12)
+check("S54k y25, 12 lines after 2.5 days (3 started days) -> OK", has(fl, "OK", "12 行 vblank timeout") and
+      has(fl, "OK", "开机 3 天内超过 12 行才报") and len(fl) == 1, (rc, fl))
+rc, out, fl = fdt(kernel="7.3.0-tb323fu-t52-y25", uptime=2.5 * 86400, vbt_n=13)
+check("S54l y25, 13 lines after 2.5 days -> WARN", has(fl, "WARN", "13 行 vblank timeout（开机 3 天内 vblank 超过 12 行才算多")
+      and len(fl) == 1, (rc, fl))
+
+# ---- S55a-e the Wi-Fi address (linux/net/90-y700-wifi-stable-mac.conf, 2026-11-21): NM's merged config must carry
+# wifi.cloned-mac-address=stable in a [connection*] section; anything else is a WARN, NM not answering an INFO
+def nm(**s):
+    base_tree(); archived(); state(prev_boot=PREV_ID)
+    S.update(s)
+    rc, out = run_main()
+    return rc, [l for l in out if "Wi-Fi 地址" in l]
+rc0, wl = nm()
+check("S55a the conf in place -> OK, its only line, exit 0", has(wl, "OK", "每个网络一个固定地址") and len(wl) == 1 and rc0 == 0, (rc0, wl))
+rc, wl = nm(nm_config=NM_CONFIG.replace("wifi.cloned-mac-address=stable\n", ""))
+check("S55b no such default -> WARN naming the file, exit 10", has(wl, "WARN", "90-y700-wifi-stable-mac.conf") and rc == 10, (rc, wl))
+rc, wl = nm(nm_config=NM_CONFIG.replace("[connection-y700-wifi-stable-mac]", "[device-y700]"))
+check("S55c the line in a section NM does not take it from -> WARN", has(wl, "WARN", "没有全局默认 stable") and rc == 10, (rc, wl))
+rc, wl = nm(nm_config=NM_CONFIG.replace("=stable", " = stable-ssid"))
+check("S55d another value (stable-ssid) -> WARN", has(wl, "WARN", "没有全局默认 stable") and rc == 10, (rc, wl))
+rc, wl = nm(nm_rc=127, nm_config="", nm_err="ERROR [Errno 2] No such file or directory: 'NetworkManager'")
+check("S55e NetworkManager not there -> INFO naming why, exit as with the conf", has(wl, "INFO", "No such file") and rc == rc0, (rc, wl))
+
+# ---- S56a-e desktop icons out of sight (2026-11-24, README「桌面图标跑到屏幕外」): a live icon saved below the rows
+# the screen holds (landscape 0-6, portrait 0-11) is a WARN; a cell kept for a file long gone is not drawn, not counted
+def desk(land_rows=("5", "6"), port=None, files=("a.desktop", "b c.desktop")):
+    base_tree(); archived(); state(prev_boot=PREV_ID)
+    for f in files:
+        put("/home/user/Desktop/" + f, "[Desktop Entry]\n")
+    pos = {"1600x1002": ["7", "14", "desktop:/a.desktop", land_rows[0], "4", "desktop:/b%20c.desktop", land_rows[1], "5",
+                         "desktop:/gone.desktop", "9", "0"],
+           "1002x1600": port or ["1", "8", "desktop:/a.desktop", "0", "0", "desktop:/b%20c.desktop", "0", "1"]}
+    put(mod.DESK_APPLETS, "[Containments][1]\nplugin=org.kde.desktopcontainment\n\n[Containments][1][General]\n"
+                          "positions=" + json.dumps(pos) + "\n")
+    rc, out = run_main()
+    return rc, [l for l in out if "桌面图标：" in l]
+rc0, dl = desk()
+check("S56a live icons on screen, a gone file's cell in row 9 -> OK, its only line, exit 0",
+      has(dl, "OK", "都在屏幕内") and has(dl, "OK", "共记了 4 个") and len(dl) == 1 and rc0 == 0, (rc0, dl))
+rc, dl = desk(land_rows=("5", "8"))
+check("S56b a live icon (percent-encoded name) in landscape row 8 -> WARN naming the row, exit 10",
+      has(dl, "WARN", "横屏第 8 行") and len(dl) == 1 and rc == 10, (rc, dl))
+rc, dl = desk(land_rows=("6", "6"), port=["13", "8", "desktop:/a.desktop", "12", "0"])
+check("S56c portrait row 12 -> WARN; landscape row 6 is fine", has(dl, "WARN", "竖屏第 12 行") and "横屏" not in dl[0].split("（", 1)[1].split("；")[0], dl)
+rc, dl = desk(files=())
+check("S56d nothing on the desktop -> no line", dl == [] and rc == 0, (rc, dl))
+put(mod.DESK_APPLETS, "[Containments][1][General]\npositions={not json\n")
+rc, out = run_main()
+check("S56e unreadable positions -> no line, no error", not any("桌面图标" in l and ("WARN" in l or "出错" in l) for l in out), out)
+
+# ---- S57a-l the desktop mode (linux/desktopmode, README「桌面模式」, 11-24): the switcher's status (0 agree, 1 not,
+# 2 switching, 3 no session) as one line; in desktop mode (DM_MODE says so) the stopped shellbar and the unloaded task
+# cards are OK lines, not WARNs; y700-edge stays loaded (its desktop mode, 11-26); a parked Stage Manager says so
+DM_DESK_ACT = {"y700-cc-pull.service": "inactive", "y700-shellbar.service": "inactive"}
+def dm(mode="desktop", status=(0, DM_STATUS, ""), files=None, installed=True, **kw):
+    f = {**SB_FULL, CC_UNIT: "[Unit]\n", CC_DESK: GOOD_DESK}
+    if installed:
+        f[mod.DM_BIN] = "#!/bin/bash\n"
+    if mode:
+        f[mod.DM_MODE] = mode + "\n"
+    f.update(files or {})
+    return ts(files=f, dm_status=status, **kw)
+DM_LINES = lambda out: [l for l in out if "桌面模式" in l or "dock" in l or "多任务卡片" in l or "控制中心手势" in l]
+DM_OFF = dict(active=DM_DESK_ACT, ts_loaded="b false")
+out = dm(installed=False)
+check("S57a not installed -> no 桌面模式 line, nobody asked", not any("桌面模式" in l for l in out) and "dm_calls" not in S, DM_LINES(out))
+out = dm(**DM_OFF)
+check("S57b desktop, status 0 -> OK naming the counts; shellbar and cards stopped are OK lines, the right edge named, no WARN",
+      has(out, "OK", "桌面模式：现在是KDE 桌面，和连着的设备一致（1 个鼠标、0 个键盘）")
+      and has(out, "OK", "多任务卡片在桌面模式下按设计关着") and has(out, "OK", "控制中心手势在桌面模式下：右边缘向内滑叫出控制中心")
+      and has(out, "OK", "状态栏与 dock 在桌面模式下按设计停着")
+      and not any(l.startswith("WARN") and ("dock" in l or "多任务卡片" in l or "控制中心手势" in l or "桌面模式" in l) for l in out)
+      and S["dm_calls"][0][1] is True, DM_LINES(out))
+out = dm(mode="tablet", status=(1, DM_STATUS.replace("now: desktop", "now: tablet").replace("want: desktop", "want: tablet"), ""),
+         edge_loaded="b false", **DM_OFF)
+check("S57c the mode file says tablet: the stopped shellbar, edge and cards are WARNs again",
+      has(out, "WARN", "y700-shellbar.service 是 inactive") and has(out, "WARN", "y700-edge 没加载")
+      and has(out, "WARN", "y700-taskswitcher 没加载"), DM_LINES(out))
+out = dm(mode="", **DM_OFF)
+check("S57d no mode file (never switched): the same WARNs", has(out, "WARN", "y700-shellbar.service 是 inactive")
+      and has(out, "WARN", "y700-taskswitcher 没加载"), DM_LINES(out))
+mixed = DM_STATUS.replace("now: desktop (kwin-tablet=false shellbar=off", "now: mixed (kwin-tablet=false shellbar=on")
+out = dm(status=(1, mixed, ""), **DM_OFF)
+check("S57e status 1 -> WARN naming the want and the parts, the fix and the journal",
+      has(out, "WARN", "界面和连着的设备对不上（1 个鼠标、0 个键盘，该是KDE 桌面；现在 mixed (kwin-tablet=false shellbar=on")
+      and has(out, "WARN", "y700-desktopmode apply --force") and has(out, "WARN", "-t y700-desktopmode"), DM_LINES(out))
+out = dm(status=(2, DM_STATUS.replace("switching: no", "switching: yes"), ""), **DM_OFF)
+check("S57f status 2 -> INFO switching", has(out, "INFO", "桌面模式：正在切换（1 个鼠标、0 个键盘）"), DM_LINES(out))
+out = dm(status=(3, "no session (no KWin on the bus)", ""), **DM_OFF)
+check("S57g status 3 -> INFO no session", has(out, "INFO", "桌面模式：没人登录"), DM_LINES(out))
+out = dm(status=(None, "", ""), **DM_OFF)
+check("S57h status timed out -> WARN 超时, the run goes on", has(out, "WARN", "status 没答上来（超时）")
+      and has(out, "OK", "状态栏与 dock 在桌面模式下按设计停着"), DM_LINES(out))
+off = DM_STATUS.replace("devices: 1 mouse, 0 keyboard", "devices: 1 mouse, 1 keyboard; switched off (y700-desktopmode on)") \
+    .replace("want: desktop (on-screen keyboard pop-ups off)", "want: tablet (on-screen keyboard pop-ups on)")
+out = dm(mode="tablet", status=(0, off, ""), active=SB_QUIET)
+check("S57i switched off by hand, tablet UI -> OK saying so and how to switch back",
+      has(out, "OK", "现在是平板界面，和连着的设备一致（1 个鼠标、1 个键盘，手动关着（y700-desktopmode on 打开））")
+      and has(out, "OK", "状态栏与 dock 就绪"), DM_LINES(out))
+out = dm(status=(127, "", "ERROR [Errno 13] Permission denied"), **DM_OFF)
+check("S57j could not be started -> WARN with the reason", has(out, "WARN", "退出码 127：ERROR [Errno 13] Permission denied"), DM_LINES(out))
+out = stage(files={mod.DM_BIN: "#!/bin/bash\n", mod.DM_MODE: "desktop\n", mod.DM_STAGE_OFF: ""}, dm_status=(0, DM_STATUS, ""))
+check("S57k Stage Manager parked by the desktop mode -> its OK line says it comes back",
+      has(out, "OK", "关着，和控制中心的开关一致；桌面模式暂时关的，拔掉鼠标自动打开"), [l for l in out if "台前调度" in l])
+out = dm(edge_loaded="b false", **DM_OFF)
+check("S57l desktop, y700-edge not loaded -> WARN: no control centre from the right edge (11-26)",
+      has(out, "WARN", "y700-edge 没加载（桌面模式下右边缘叫不出控制中心") and not has(out, "OK", "控制中心手势在桌面模式下"),
+      DM_LINES(out))
 
 shutil.rmtree(ROOT, ignore_errors=True)
 print(f"\n{len(FAILS)} failures", FAILS)

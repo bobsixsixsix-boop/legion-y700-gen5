@@ -11,6 +11,7 @@
 // more apps than two rows hold: the last tile opens the list of all of them there.
 import QtQuick
 import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
 
 Window {
     id: win
@@ -33,12 +34,21 @@ Window {
     readonly property int colW: 340
     readonly property color accent: "#2e6bf6"
     readonly property color danger: "#ff3b30"
+    // every duration follows the system's animation speed (Kirigami's longDuration: 200 ms at 1x, 0 = instant),
+    // as y700-stage and y700-split do; the press feedback is Press.qml
+    readonly property real k: Kirigami.Units.longDuration / 200
     property string page: ""              // "" | "wifi" | "bt" | "tray" (a tray item's menu) | "trayall" (every app)
     property bool confirmAndroid: false
     property bool powerOpen: false
     property string powerArmed: ""        // "reboot" | "poweroff" waiting for the second tap
+    property string connectingKey: ""     // Wi-Fi SSID or BT MAC currently connecting/toggling
+    property real pageT: 1                // subtle fade/slide when switching colB subpages (rests at 1)
+    property int pageDir: 1               // 1: entering subpage, -1: returning to grid
+    NumberAnimation { id: pageFade; target: win; property: "pageT"; from: 0; to: 1; duration: 180 * win.k; easing.type: Easing.OutCubic }
+    Timer { id: connectReset; interval: 4000; onTriggered: win.connectingKey = "" }
+    function waitSec(base) { return Math.max(0.05, +(base * win.k).toFixed(2)) }
     onOpenChanged: {
-        if (!open) { confirmAndroid = false; powerOpen = false; powerArmed = "" ; page = ""; trayPending = ""; kbdPending = false }
+        if (!open) { confirmAndroid = false; powerOpen = false; powerArmed = ""; page = ""; trayPending = ""; kbdPending = false; connectingKey = ""; connectReset.stop(); pageFade.stop(); pageT = 1 }
         else now = new Date()
         if (!tracking) settle()
     }
@@ -49,6 +59,8 @@ Window {
         if (page === "wifi") backend.scanWifi(); if (page === "bt") backend.scanBt()
         if (page !== "tray") tray.closeMenu()
         trayPending = ""
+        connectingKey = ""; connectReset.stop()
+        if (open) { pageDir = page === "" ? -1 : 1; pageFade.restart() } else { pageT = 1 }
     }
 
     // ---------------- 「后台应用」 (src/tray.h)
@@ -140,6 +152,8 @@ Window {
         function onActionFinished(name, ok) {
             if (name === "hz" && win.inputLock) { unlock.interval = 800; unlock.restart() }
             if (name === "键盘") { const asked = win.kbdPending; win.kbdPending = false; if (ok && asked && win.open) backend.hide() }
+            if (name === "bt-dev") { win.connectingKey = ""; connectReset.stop(); if (win.page === "bt") backend.scanBt() }
+            if (name === "wifi-connect") { win.connectingKey = ""; connectReset.stop(); if (win.page === "wifi") backend.scanWifi() }
         }
     }
 
@@ -159,38 +173,48 @@ Window {
     // Closing: push the header or the bottom handle up (the curtain follows), or tap the empty curtain.
     property bool pulling: false           // the finger came from the top strip
     property real pullY: 0                 // its y in screen coordinates
-    property real pushY: 0                 // header dragged up: <= 0
-    readonly property bool tracking: pulling || pushY < 0
+    property bool pushing: false           // header, bottom handle, or empty curtain dragged up
+    property real pushY: 0                 // curtain y while dragged up: <= 0
+    property real pushStartY: 0            // curtain.y when the push grabbed (seamless mid-spring pickup)
+    readonly property bool tracking: pulling || pushing
     readonly property real progress: Math.max(0, Math.min(1, (curtain.y + curtain.height) / Math.max(1, curtain.height)))
 
-    // the curtain's y is set, not bound: the finger sets it while tracking, settle() animates it to the end
-    // (240 ms ease-out from wherever it is, so a release continues from the finger without a jump)
-    function settle() {
-        settleAnim.stop()
-        const to = win.open ? 0 : -curtain.height
-        if (Math.abs(curtain.y - to) < 0.5) { curtain.y = to; if (!win.open) backend.hideDone(); return }
-        settleAnim.from = curtain.y; settleAnim.to = to
-        settleAnim.start()
+    // the curtain's y is set, not bound: the finger sets it while tracking, settle() sends it to the end from
+    // wherever it is - a spring (Settle.qml) that sets off at the speed the finger had: pullEnd() / pushEnd() hand
+    // that over first (the sheet was under the finger, so its speed is the finger's). Opened or closed with no
+    // finger, it starts from rest, or turns round with the speed it has if it was still on its way
+    function settle() { spring.go(win.open) }
+    Settle {
+        id: spring
+        sheet: curtain; speed: win.k
+        onLanded: if (!win.open) backend.hideDone()
     }
-    NumberAnimation {
-        id: settleAnim
-        target: curtain; property: "y"
-        duration: 240; easing.type: Easing.OutCubic
-        onFinished: if (!win.open) backend.hideDone()
+    onPullYChanged: if (pulling) { spring.stop(); curtain.y = Math.min(0, pullY - curtain.height) }
+    onPushYChanged: if (pushing) { spring.stop(); curtain.y = pushY }
+    function pushBegin(dy) {
+        spring.stop()
+        pushStartY = curtain.y
+        pushing = true
+        pushY = Math.min(0, pushStartY + dy)
     }
-    onPullYChanged: if (pulling) { settleAnim.stop(); curtain.y = Math.min(0, pullY - curtain.height) }
-    onPushYChanged: if (pushY < 0) { settleAnim.stop(); curtain.y = pushY }
+    function pushMove(dy) { pushY = Math.min(0, pushStartY + dy) }
 
-    // the curtain pushed up (header or bottom handle): 40 px or an upward flick closes, else it springs back
+    // the curtain pushed up (header, bottom handle, or empty curtain): 40 px or an upward flick closes, else it springs back
     function pushEnd(vy, swipedRight) {
         const up = win.pushY < -40 || (win.pushY < -12 && vy < -300)
+        win.pushing = false
         win.pushY = 0
+        spring.v = vy
         if (up || swipedRight) backend.hide(); else win.settle()
     }
 
+    // vy: the finger's speed as y700-shellbar measured it, px/s. 875: the thresholds were 350 while the shellbar
+    // reported 0.4 of the real speed (its lift went into the average as a move of 0 px; fixed 11-13 with this),
+    // so the flicks that opened and closed it still do
     function pullEnd(vy) {
-        const open = vy > 350 || (vy > -350 && win.pullY > curtain.height * 0.33)
+        const open = vy > 875 || (vy > -875 && win.pullY > curtain.height * 0.33)
         win.pulling = false
+        spring.v = vy
         if (open) { backend.haptic(); settle() } else if (win.open) backend.hide(); else settle()
     }
 
@@ -203,15 +227,21 @@ Window {
         }
     }
 
-    // backstop: a pull given up before the curtain moved runs no animation, so nothing would unmap the
-    // full-screen (invisible, input-eating) window; hideDone() does nothing while it is open
-    Timer { interval: 400; running: !win.open && !win.tracking; onTriggered: backend.hideDone() }
+    // backstop: should a close ever end without the spring landing, nothing would unmap the full-screen
+    // (invisible, input-eating) window; hideDone() does nothing while it is open. Not while the spring runs: at a
+    // slow animation speed the way up takes longer than this, and the window would go with the sheet still on screen
+    Timer { interval: 400; running: !win.open && !win.tracking && !spring.running; onTriggered: backend.hideDone() }
 
     // is a point of the curtain on the half in use (a tap there is not "the empty curtain")
     function onPane(p) {
         const pane = win.notes ? notesPane : ctl
         const q = pane.mapFromItem(curtain, p.x, p.y)
         return q.x >= -12 && q.x <= pane.width + 12 && q.y >= -12 && q.y <= pane.height + 12
+    }
+    function onToast(p) {
+        if (!toast.visible) return false
+        const q = toast.mapFromItem(curtain, p.x, p.y)
+        return q.x >= 0 && q.x <= toast.width && q.y >= 0 && q.y <= toast.height
     }
 
     Item {
@@ -223,13 +253,16 @@ Window {
         Component.onCompleted: y = -height
         // a resize (rotation; or the compositor's first configure, see the Window's size): the lower edge stays
         // under the finger while pulling, else at the end it was at
+        function syncBlur() { backend.setBlur(0, Math.round(y), Math.round(width), Math.round(height), 0) }
         onHeightChanged: {
             if (win.pulling) y = Math.min(0, win.pullY - height)
-            else if (!win.tracking && !settleAnim.running) y = win.open ? 0 : -height
+            else if (!win.tracking && !spring.running) y = win.open ? 0 : -height
+            syncBlur()
         }
-        // the blur goes with the curtain (straight edges: it runs off the screen on three sides)
-        onYChanged: backend.setBlur(0, Math.round(y), Math.round(width), Math.round(height), 0)
-        onWidthChanged: backend.setBlur(0, Math.round(y), Math.round(width), Math.round(height), 0)
+        // the blur goes with the curtain (straight edges: it runs off the screen on three sides); while under
+        // 18 device px of it show, the backend hands KWin no blur at all (src/wlblur.h blurFit, 11-13)
+        onYChanged: syncBlur()
+        onWidthChanged: syncBlur()
 
         // the tint over the blur: dark enough for white text over any wallpaper or app
         Rectangle { anchors.fill: parent; color: Qt.rgba(10 / 255, 12 / 255, 16 / 255, 0.46) }
@@ -242,7 +275,27 @@ Window {
 
         // a tap on the empty curtain closes it (TapHandlers are not exclusive: a tap on a tile also reaches
         // this one, so the position check is what keeps those from closing the curtain)
-        TapHandler { onTapped: (p) => { if (!win.onPane(p.position)) backend.hide() } }
+        TapHandler { onTapped: (p) => { if (!win.onPane(p.position) && !win.onToast(p.position)) backend.hide() } }
+        // swiping up on the empty blurred half also pushes the curtain up to close
+        DragHandler {
+            id: emptyDrag
+            target: null
+            xAxis.enabled: false
+            property bool grabbed: false
+            property real lastVy: 0
+            property real lastMoveMs: 0
+            onCentroidChanged: if (active && grabbed) { lastVy = centroid.velocity.y; lastMoveMs = Date.now() }
+            onActiveTranslationChanged: if (active && grabbed) win.pushMove(activeTranslation.y)
+            onActiveChanged: if (active) {
+                grabbed = !win.onPane(centroid.pressPosition) && !win.onToast(centroid.pressPosition)
+                if (!grabbed) return
+                lastVy = 0; lastMoveMs = Date.now()
+                win.pushBegin(activeTranslation.y)
+            } else if (grabbed) {
+                grabbed = false
+                win.pushEnd(Date.now() - lastMoveMs > 80 ? 0 : lastVy, false)
+            }
+        }
 
         Item {
             id: content
@@ -260,9 +313,12 @@ Window {
                 x: win.margin; y: 26
                 width: parent.width - 2 * win.margin; height: 100
                 DragHandler {
+                    property real lastVy: 0
+                    property real lastMoveMs: 0
                     target: null
-                    onActiveTranslationChanged: if (active) win.pushY = Math.min(0, activeTranslation.y)
-                    onActiveChanged: if (!active) win.pushEnd(centroid.velocity.y, false)
+                    onCentroidChanged: if (active) { lastVy = centroid.velocity.y; lastMoveMs = Date.now() }
+                    onActiveTranslationChanged: if (active) win.pushMove(activeTranslation.y)
+                    onActiveChanged: if (active) { lastVy = 0; lastMoveMs = Date.now(); win.pushBegin(activeTranslation.y) } else win.pushEnd(Date.now() - lastMoveMs > 80 ? 0 : lastVy, false)
                 }
                 Text {
                     id: clock
@@ -284,9 +340,9 @@ Window {
                     anchors { right: parent.right; verticalCenter: clock.verticalCenter }
                     height: 32; width: batRow.implicitWidth + 24; radius: 16
                     color: win.tileBg(batTap.pressed)
-                    Behavior on color { ColorAnimation { duration: 150; easing.type: Easing.OutCubic } }
-                    scale: batTap.pressed ? 0.96 : 1
-                    Behavior on scale { NumberAnimation { duration: 160; easing.type: Easing.OutCubic } }
+                    Behavior on color { ColorAnimation { duration: 150 * win.k; easing.type: Easing.OutCubic } }
+                    scale: batTap.pressed ? 0.97 : 1
+                    Press on scale {}
                     TapHandler {
                         id: batTap; margin: 12; gesturePolicy: TapHandler.ReleaseWithinBounds
                         onTapped: { backend.haptic(); backend.launch("/usr/local/bin/y700-battery"); backend.hide() }
@@ -371,33 +427,55 @@ Window {
                         id: colATop
                         Layout.fillWidth: true
                         columns: 3; columnSpacing: ctl.rowGap; rowSpacing: ctl.rowGap
-                        Tile {
-                            Layout.fillWidth: true; Layout.preferredWidth: ctl.third
-                            icon: "bypass"; title: "旁路供电"
-                            active: !!st.bypass
-                            onTapped: { backend.setLocal("bypass", !st.bypass); backend.act("bypass", "tb323fu-ctl bypass " + (st.bypass ? "on" : "off")) }
-                        }
-                        Tile {
-                            Layout.fillWidth: true; Layout.preferredWidth: ctl.third
-                            icon: "torch"; title: "手电筒"
-                            active: !!st.torch
-                            onTapped: { backend.setLocal("torch", !st.torch); backend.act("torch", "tb323fu-ctl torch " + (st.torch ? "on" : "off")) }
-                        }
-                        // 「键盘」 (10-30): the on-screen keyboard up by hand for Wine / Proton games, whose X11 input
-                        // (XIM: the whole window is the input field) never tells fcitx5 a field was tapped, so it cannot
-                        // come up by itself there. ForceShow: forced, it stays until its own close key (the gate's hides
-                        // do not take it down). An action, not a toggle (never accent); the curtain goes once the
-                        // keyboard said yes (win.kbdPending), a refusal or no answer within 3 s stays on screen as the
-                        // toast 「键盘失败：…」 (the action's name is the toast's label: backend.cpp has none for it).
-                        // fyi.fortime.Fcitx5Osk is whichever keyboard is in charge (y700-osk, or fcitx5-osk after
-                        // `y700-osk-ctl off`), started by D-Bus activation if it is not running
-                        Tile {
-                            Layout.fillWidth: true; Layout.preferredWidth: ctl.third
-                            icon: "keyboard"; title: "键盘"
-                            busy: win.kbdPending
-                            onTapped: {
-                                win.kbdPending = true
-                                backend.act("键盘", "busctl --user --timeout=3 call fyi.fortime.Fcitx5Osk /fyi/fortime/Fcitx5Osk/Controller fyi.fortime.Fcitx5Osk.Controller1 ForceShow")
+                        RowLayout {
+                            Layout.fillWidth: true; Layout.columnSpan: 3
+                            spacing: ctl.rowGap
+                            Tile {
+                                Layout.fillWidth: true; Layout.preferredWidth: ctl.quarter
+                                icon: "bypass"
+                                title: !st.bypass && st.chargeLimit > 0 && st.chargeLimit < 100 ? ("限充" + st.chargeLimit + "%") : "旁路供电"
+                                active: !!st.bypass
+                                onTapped: { backend.setLocal("bypass", !st.bypass); backend.act("bypass", "tb323fu-ctl bypass " + (st.bypass ? "on" : "off")) }
+                                onLongPressed: {
+                                    const next = (st.chargeLimit || 100) <= 80 ? 100 : 80
+                                    backend.setLocal("chargeLimit", next)
+                                    backend.act("chargelimit", "tb323fu-ctl charge-limit " + next)
+                                    backend.notify(next === 80 ? "充电上限：80%（保护电池）" : "充电上限：100%（充满）")
+                                }
+                            }
+                            Tile {
+                                Layout.fillWidth: true; Layout.preferredWidth: ctl.quarter
+                                icon: "torch"; title: "手电筒"
+                                active: !!st.torch
+                                onTapped: { backend.setLocal("torch", !st.torch); backend.act("torch", "tb323fu-ctl torch " + (st.torch ? "on" : "off")) }
+                            }
+                            // 「键盘」 (10-30): the on-screen keyboard up by hand for Wine / Proton games, whose X11 input
+                            // (XIM: the whole window is the input field) never tells fcitx5 a field was tapped, so it cannot
+                            // come up by itself there. ForceShow: forced, it stays until its own close key (the gate's hides
+                            // do not take it down). An action, not a toggle (never accent); the curtain goes once the
+                            // keyboard said yes (win.kbdPending), a refusal or no answer within 3 s stays on screen as the
+                            // toast 「键盘失败：…」 (the action's name is the toast's label: backend.cpp has none for it).
+                            // fyi.fortime.Fcitx5Osk is whichever keyboard is in charge (y700-osk, or fcitx5-osk after
+                            // `y700-osk-ctl off`), started by D-Bus activation if it is not running
+                            Tile {
+                                Layout.fillWidth: true; Layout.preferredWidth: ctl.quarter
+                                icon: "keyboard"; title: "键盘"
+                                busy: win.kbdPending
+                                onTapped: {
+                                    win.kbdPending = true
+                                    backend.act("键盘", "busctl --user --timeout=3 call fyi.fortime.Fcitx5Osk /fyi/fortime/Fcitx5Osk/Controller fyi.fortime.Fcitx5Osk.Controller1 ForceShow")
+                                }
+                            }
+                            // 「远程桌面」 (11-29): RustDesk on demand (disabled at boot so idle standby stays ~130 mW)
+                            Tile {
+                                Layout.fillWidth: true; Layout.preferredWidth: ctl.quarter
+                                icon: "remote"; title: "远程桌面"
+                                active: !!st.rustdesk
+                                onTapped: {
+                                    const next = !st.rustdesk
+                                    backend.setLocal("rustdesk", next)
+                                    backend.act("rustdesk", "/usr/local/bin/y700-rustdesk " + (next ? "on" : "off"))
+                                }
                             }
                         }
                         // Tailscale: a wide tile (status is the useful part). Running -> down; Stopped -> up;
@@ -422,6 +500,50 @@ Window {
                                 }
                             }
                         }
+                        // 双击亮屏 (/usr/local/bin/y700-dt2w, kernel-y28+): Novatek TDDI LPWG hardware double-tap wake.
+                        WideTile {
+                            Layout.fillWidth: true; Layout.columnSpan: 3
+                            icon: "dt2w"; title: "双击亮屏"
+                            readonly property bool supported: st.dt2wSupported !== false
+                            active: supported && !!st.dt2w
+                            opacity: supported ? 1 : 0.45
+                            status: !supported ? "需 y28+ 内核支持"
+                                  : st.dt2w ? "息屏双击唤醒 · 已开启" : "已关闭（息屏零额外功耗）"
+                            onTapped: {
+                                if (!supported) { backend.notify("当前内核不支持双击亮屏（需 y28+ 内核）"); return }
+                                const next = !st.dt2w
+                                backend.setLocal("dt2w", next)
+                                backend.act("dt2w", "/usr/local/bin/y700-dt2w " + (next ? "on" : "off"))
+                            }
+                        }
+                        // 勿扰模式 | 护眼色温 (12-01): daily-use toggles side-by-side, 60 high like the bottom actions of colB
+                        RowLayout {
+                            Layout.fillWidth: true; Layout.columnSpan: 3
+                            spacing: ctl.rowGap
+                            WideTile {
+                                Layout.fillWidth: true; Layout.preferredWidth: (win.colW - ctl.rowGap) / 2
+                                toggle: false; icon: "dnd"; title: "勿扰模式"
+                                active: !!st.dnd
+                                onTapped: {
+                                    const next = !st.dnd
+                                    backend.setLocal("dnd", next)
+                                    backend.act("dnd", "busctl --user call fyi.y700.Shellbar /Shellbar fyi.y700.Shellbar toggleDoNotDisturb")
+                                }
+                            }
+                            WideTile {
+                                Layout.fillWidth: true; Layout.preferredWidth: (win.colW - ctl.rowGap) / 2
+                                toggle: false; icon: "nightlight"; title: "护眼色温"
+                                status: st.nightLight ? "4200K" : ""
+                                active: !!st.nightLight
+                                onTapped: {
+                                    const next = !st.nightLight
+                                    backend.setLocal("nightLight", next)
+                                    backend.act("nightlight", next
+                                        ? "kwriteconfig6 --notify --file kwinrc --group NightColor --key Mode Constant && kwriteconfig6 --notify --file kwinrc --group NightColor --key NightTemperature 4200 && kwriteconfig6 --notify --file kwinrc --group NightColor --key Active true"
+                                        : "kwriteconfig6 --notify --file kwinrc --group NightColor --key Active false")
+                                }
+                            }
+                        }
                     }
 
                     // 后台应用: the apps' tray items (StatusNotifierItems, src/tray.h; the Plasma tray went with the
@@ -441,7 +563,7 @@ Window {
                         Layout.fillHeight: true
                         enabled: !win.powerOpen && !win.confirmAndroid
                         opacity: enabled ? 1 : 0
-                        Behavior on opacity { NumberAnimation { duration: 150; easing.type: Easing.OutCubic } }
+                        Behavior on opacity { NumberAnimation { duration: 150 * win.k; easing.type: Easing.OutCubic } }
                         readonly property int rows: Math.max(1, Math.floor((ctl.trayRoom - trayHead.height - 8 + ctl.rowGap) / (84 + ctl.rowGap)))
                         readonly property int places: rows * 3
                         readonly property bool over: tray.keys.length > places
@@ -488,19 +610,22 @@ Window {
                     Item {
                         Layout.fillWidth: true
                         implicitHeight: win.confirmAndroid ? androidCard.implicitHeight : win.powerOpen ? powerCard.implicitHeight : 60
-                        Behavior on implicitHeight { NumberAnimation { duration: 200; easing.type: Easing.OutCubic } }
+                        Behavior on implicitHeight { NumberAnimation { duration: 200 * win.k; easing.type: Easing.OutCubic } }
                         clip: true
 
                         RowLayout {
                             anchors { left: parent.left; right: parent.right; top: parent.top }
                             height: 60; spacing: 12
-                            visible: !win.confirmAndroid && !win.powerOpen
+                            opacity: !win.confirmAndroid && !win.powerOpen ? 1 : 0
+                            visible: opacity > 0.005
+                            enabled: !win.confirmAndroid && !win.powerOpen
+                            Behavior on opacity { NumberAnimation { duration: 160 * win.k; easing.type: Easing.OutCubic } }
                             Rectangle {
                                 Layout.preferredWidth: 60; Layout.preferredHeight: 60; radius: 18
                                 color: Qt.rgba(1, 1, 1, powerTap.pressed ? 0.14 : 0.07)
                                 border.width: 1; border.color: Qt.rgba(1, 1, 1, 0.10)
-                                scale: powerTap.pressed ? 0.95 : 1
-                                Behavior on scale { NumberAnimation { duration: 160; easing.type: Easing.OutCubic } }
+                                scale: powerTap.pressed ? 0.90 : 1
+                                Press on scale {}
                                 Image { anchors.centerIn: parent; source: "icons/power.svg"; sourceSize: Qt.size(26, 26) }
                                 TapHandler { id: powerTap; gesturePolicy: TapHandler.ReleaseWithinBounds; onTapped: { backend.haptic(); win.powerOpen = true } }
                             }
@@ -509,7 +634,7 @@ Window {
                                 color: Qt.rgba(1, 1, 1, androidTap.pressed ? 0.14 : 0.07)
                                 border.width: 1; border.color: Qt.rgba(1, 1, 1, 0.10)
                                 scale: androidTap.pressed ? 0.97 : 1
-                                Behavior on scale { NumberAnimation { duration: 160; easing.type: Easing.OutCubic } }
+                                Press on scale {}
                                 Row {
                                     anchors.centerIn: parent; spacing: 10
                                     Image { source: "icons/android.svg"; sourceSize: Qt.size(24, 24); anchors.verticalCenter: parent.verticalCenter }
@@ -524,7 +649,10 @@ Window {
                         Rectangle {
                             id: powerCard
                             anchors { left: parent.left; right: parent.right; top: parent.top }
-                            visible: win.powerOpen
+                            opacity: win.powerOpen ? 1 : 0
+                            visible: opacity > 0.005
+                            enabled: win.powerOpen
+                            Behavior on opacity { NumberAnimation { duration: 180 * win.k; easing.type: Easing.OutCubic } }
                             implicitHeight: powerCol.implicitHeight + 32
                             radius: 18
                             color: Qt.rgba(1, 1, 1, 0.14)
@@ -541,7 +669,7 @@ Window {
                                         Layout.preferredWidth: 64; Layout.preferredHeight: 32; radius: 12
                                         color: win.tileBg(pcTap.pressed)
                                         Text { anchors.centerIn: parent; text: "取消"; color: "white"; font.pixelSize: 13; font.weight: Font.DemiBold }
-                                        TapHandler { id: pcTap; gesturePolicy: TapHandler.ReleaseWithinBounds; onTapped: { backend.haptic(); win.powerOpen = false; win.powerArmed = "" } }
+                                        TapHandler { id: pcTap; margin: 10; gesturePolicy: TapHandler.ReleaseWithinBounds; onTapped: { backend.haptic(); win.powerOpen = false; win.powerArmed = "" } }
                                     }
                                 }
                                 GridLayout {
@@ -552,7 +680,7 @@ Window {
                                             // powerdevil's own "Turn Off Screen" action (the same one the power key runs);
                                             // the short sleep lets the curtain go up first
                                             { k: "screenoff", t: "息屏", i: "screenoff", wide: true, confirm: false,
-                                              cmd: "sleep 0.4; busctl --user call org.kde.kglobalaccel /component/org_kde_powerdevil org.kde.kglobalaccel.Component invokeShortcut s 'Turn Off Screen'" },
+                                              cmd: "sleep " + win.waitSec(0.4) + "; busctl --user call org.kde.kglobalaccel /component/org_kde_powerdevil org.kde.kglobalaccel.Component invokeShortcut s 'Turn Off Screen'" },
                                             { k: "lock", t: "锁屏", i: "lock", wide: true, cmd: "loginctl lock-session", confirm: false },
                                             { k: "reboot", t: "重启", i: "restart", cmd: "systemctl reboot", confirm: true },
                                             { k: "poweroff", t: "关机", i: "poweroff", cmd: "systemctl poweroff", confirm: true }
@@ -563,9 +691,9 @@ Window {
                                             Layout.fillWidth: true; Layout.preferredHeight: 52; radius: 14
                                             Layout.columnSpan: modelData.wide ? 2 : 1
                                             color: armed ? win.danger : win.tileBg(pTap.pressed)
-                                            Behavior on color { ColorAnimation { duration: 150 } }
-                                            scale: pTap.pressed ? 0.96 : 1
-                                            Behavior on scale { NumberAnimation { duration: 160; easing.type: Easing.OutCubic } }
+                                            Behavior on color { ColorAnimation { duration: 150 * win.k; easing.type: Easing.OutCubic } }
+                                            scale: pTap.pressed ? 0.97 : 1
+                                            Press on scale {}
                                             Row {
                                                 anchors.centerIn: parent; spacing: 8
                                                 Image { source: "icons/" + parent.parent.modelData.i + ".svg"; sourceSize: Qt.size(22, 22); anchors.verticalCenter: parent.verticalCenter }
@@ -592,7 +720,10 @@ Window {
                         Rectangle {
                             id: androidCard
                             anchors { left: parent.left; right: parent.right; top: parent.top }
-                            visible: win.confirmAndroid
+                            opacity: win.confirmAndroid ? 1 : 0
+                            visible: opacity > 0.005
+                            enabled: win.confirmAndroid
+                            Behavior on opacity { NumberAnimation { duration: 180 * win.k; easing.type: Easing.OutCubic } }
                             implicitHeight: cardCol.implicitHeight + 34
                             radius: 18
                             color: Qt.rgba(1, 1, 1, 0.14)
@@ -613,7 +744,7 @@ Window {
                                         Layout.fillWidth: true; Layout.preferredHeight: 44; radius: 14
                                         color: Qt.rgba(1, 1, 1, cancelTap.pressed ? 0.22 : 0.14)
                                         scale: cancelTap.pressed ? 0.97 : 1
-                                        Behavior on scale { NumberAnimation { duration: 160; easing.type: Easing.OutCubic } }
+                                        Press on scale {}
                                         Text { anchors.centerIn: parent; text: "取消"; color: "white"; font.pixelSize: 15; font.weight: Font.DemiBold }
                                         TapHandler { id: cancelTap; gesturePolicy: TapHandler.ReleaseWithinBounds; onTapped: { backend.haptic(); win.confirmAndroid = false } }
                                     }
@@ -622,7 +753,7 @@ Window {
                                         color: win.danger
                                         opacity: backend.busy === "android" ? 0.5 : 1
                                         scale: goTap.pressed ? 0.97 : 1
-                                        Behavior on scale { NumberAnimation { duration: 160; easing.type: Easing.OutCubic } }
+                                        Press on scale {}
                                         Text { anchors.centerIn: parent; text: backend.busy === "android" ? "正在切换…" : "重启切换"; color: "white"; font.pixelSize: 15; font.weight: Font.DemiBold }
                                         // one submission only: the handler is off while the switch runs (the backend drops repeats too)
                                         TapHandler { id: goTap; enabled: backend.busy !== "android"; gesturePolicy: TapHandler.ReleaseWithinBounds; onTapped: { backend.haptic(); backend.act("android", "tb323fu-ctl android --yes") } }
@@ -640,6 +771,8 @@ Window {
                     anchors { right: parent.right; top: parent.top; bottom: parent.bottom }
                     width: win.colW
                     spacing: ctl.rowGap
+                    opacity: win.pageT
+                    transform: Translate { x: (1 - win.pageT) * 14 * win.pageDir }
 
                     RowLayout {
                         visible: win.page !== ""
@@ -648,13 +781,13 @@ Window {
                         Rectangle {
                             Layout.preferredWidth: 36; Layout.preferredHeight: 36; radius: 18
                             color: win.tileBg(backTap.pressed)
-                            scale: backTap.pressed ? 0.96 : 1
-                            Behavior on scale { NumberAnimation { duration: 160; easing.type: Easing.OutCubic } }
+                            scale: backTap.pressed ? 0.90 : 1
+                            Press on scale {}
                             Image { anchors.centerIn: parent; source: "icons/back.svg"; sourceSize: Qt.size(22, 22) }
                             // in a tray menu's submenu: one level up; at its top: where it was opened from (the grid, or the
                             // list of every app); on the other lists: the grid again
                             TapHandler {
-                                id: backTap; gesturePolicy: TapHandler.ReleaseWithinBounds
+                                id: backTap; margin: 10; gesturePolicy: TapHandler.ReleaseWithinBounds
                                 onTapped: {
                                     backend.haptic()
                                     if (win.page === "tray" && tray.menuBack()) return
@@ -738,9 +871,9 @@ Window {
                                         required property int index
                                         width: (parent.width - 8) / 3; height: parent.height; radius: 14
                                         color: index === parent.parent.cur ? win.accent : "transparent"
-                                        Behavior on color { ColorAnimation { duration: 150 } }
-                                        scale: segTap.pressed ? 0.96 : 1
-                                        Behavior on scale { NumberAnimation { duration: 160; easing.type: Easing.OutCubic } }
+                                        Behavior on color { ColorAnimation { duration: 150 * win.k; easing.type: Easing.OutCubic } }
+                                        scale: segTap.pressed ? 0.97 : 1
+                                        Press on scale {}
                                         Text {
                                             anchors.centerIn: parent
                                             text: parent.parent.parent.labels[parent.index]
@@ -776,7 +909,9 @@ Window {
                                     // tile switches the KDE mode itself (kscreen-doctor) and leaves the helper on auto
                                     // (idle drops to 60/30 still apply); MaxHz in the status follows the mode
                                     // `&&`: a failed mode switch must not be hidden by the helper call succeeding after it
-                                    backend.act("hz", "kscreen-doctor output.DSI-1.mode.1904x3040@" + next + " >/dev/null && tb323fu-ctl refresh auto")
+                                    // 2026-11-20: not on kernel y22's policy 3 (touch, linux/kernel-y22/NOTES.md): the
+                                    // helper knows only off/manual/auto and would put policy 2 back and save it
+                                    backend.act("hz", "kscreen-doctor output.DSI-1.mode.1904x3040@" + next + " >/dev/null && { grep -qx 3 /sys/module/msm/parameters/idle_refresh_policy || tb323fu-ctl refresh auto; }")
                                     win.lockInput()
                                 }
                             }
@@ -793,6 +928,9 @@ Window {
                                     const next = st.hud === "full" ? "mini" : st.hud === "mini" ? "off" : "full"
                                     backend.setLocal("hud", next)
                                     backend.act("hud", "$HOME/.local/bin/y700-hud-toggle " + next)
+                                }
+                                onLongPressed: {
+                                    backend.act("hudlast", "msg=$($HOME/.local/bin/y700-hudinfo --last); notify-send -a '游戏战绩' -i applications-games -t 6000 '最近一局战绩' \"$msg\"")
                                 }
                             }
                             // Stage Manager (linux/stage): the KWin script y700-stage reads [Script-y700-stage] Active when it loads,
@@ -819,7 +957,7 @@ Window {
                                 opacity: st.stage ? 0.4 : 1
                                 onTapped: {
                                     if (st.stage) { backend.notify("台前调度开着，把卡片拖到舞台上就能并排"); return }
-                                    backend.hide(); backend.launch("sleep 0.3; busctl --user call org.kde.kglobalaccel /component/kwin org.kde.kglobalaccel.Component invokeShortcut s y700-split")
+                                    backend.hide(); backend.launch("sleep " + win.waitSec(0.3) + "; busctl --user call org.kde.kglobalaccel /component/kwin org.kde.kglobalaccel.Component invokeShortcut s y700-split")
                                 }
                             }
                         }
@@ -841,7 +979,7 @@ Window {
                             opacity: st.recording ? 0.4 : 1
                             onTapped: {
                                 if (st.recording) { backend.notify("录屏中：截图会结束录制，先在 Spectacle 里停止录屏"); return }
-                                backend.hide(); backend.launch("sleep 0.6; spectacle -b -f")
+                                backend.hide(); backend.launch("sleep " + win.waitSec(0.6) + "; spectacle -b -f")
                             }
                         }
                         // every window minimized (kwin-script: y700-edge's "y700-show-desktop", 11-01), so the shellbar
@@ -857,7 +995,7 @@ Window {
                         WideTile {
                             Layout.fillWidth: true; toggle: false
                             icon: "tasks"; title: "多任务"
-                            onTapped: { backend.hide(); backend.launch("sleep 0.3; busctl --user call org.kde.kglobalaccel /component/kwin org.kde.kglobalaccel.Component invokeShortcut s 'y700-taskswitcher'") }
+                            onTapped: { backend.hide(); backend.launch("sleep " + win.waitSec(0.3) + "; busctl --user call org.kde.kglobalaccel /component/kwin org.kde.kglobalaccel.Component invokeShortcut s 'y700-taskswitcher'") }
                         }
                     }
 
@@ -881,8 +1019,8 @@ Window {
                                     required property var modelData
                                     Layout.preferredWidth: 44; Layout.preferredHeight: 44; radius: 22
                                     color: modelData.m === "PlayPause" ? win.accent : win.tileBg(mTap.pressed)
-                                    scale: mTap.pressed ? 0.94 : 1
-                                    Behavior on scale { NumberAnimation { duration: 160; easing.type: Easing.OutCubic } }
+                                    scale: mTap.pressed ? 0.90 : 1
+                                    Press on scale {}
                                     Image { anchors.centerIn: parent; source: "icons/" + parent.modelData.i + ".svg"; sourceSize: Qt.size(22, 22) }
                                     TapHandler { id: mTap; gesturePolicy: TapHandler.ReleaseWithinBounds; onTapped: { backend.haptic(); backend.mediaControl(parent.modelData.m) } }
                                 }
@@ -914,32 +1052,49 @@ Window {
                             Repeater {
                                 model: listCol.rows
                                 Rectangle {
+                                    id: devRow
                                     required property var modelData
+                                    readonly property string rowKey: win.page === "wifi" ? (modelData.ssid || "") : (modelData.mac || "")
+                                    readonly property bool busy: win.connectingKey !== "" && win.connectingKey === rowKey
                                     Layout.fillWidth: true; Layout.preferredHeight: 56; radius: 14
                                     readonly property bool on: win.page === "wifi" ? !!modelData.inUse : !!modelData.connected
                                     color: on ? win.accent : win.tileBg(rowTap.pressed)
-                                    Behavior on color { ColorAnimation { duration: 150 } }
+                                    Behavior on color { ColorAnimation { duration: 150 * win.k; easing.type: Easing.OutCubic } }
+                                    scale: rowTap.pressed ? 0.97 : 1
+                                    Press on scale {}
+                                    opacity: busy ? 0.55 : 1
+                                    Behavior on opacity { NumberAnimation { duration: 150 * win.k; easing.type: Easing.OutCubic } }
                                     RowLayout {
                                         anchors { fill: parent; leftMargin: 16; rightMargin: 14 }
                                         spacing: 8
                                         Text {
                                             Layout.fillWidth: true; elide: Text.ElideRight
-                                            text: win.page === "wifi" ? parent.parent.modelData.ssid : parent.parent.modelData.name
+                                            text: win.page === "wifi" ? devRow.modelData.ssid : devRow.modelData.name
                                             color: "white"; font.pixelSize: 15; font.weight: Font.DemiBold
                                         }
                                         Text {
-                                            text: win.page === "wifi"
-                                                  ? (parent.parent.modelData.signal + "%" + (parent.parent.modelData.secured ? " 🔒" : "") + (parent.parent.modelData.known ? "" : " · 新"))
-                                                  : (parent.parent.on ? "已连接" : "")
+                                            text: devRow.busy ? "处理中…"
+                                                : win.page === "wifi"
+                                                  ? (devRow.modelData.signal + "%" + (devRow.modelData.secured ? " 🔒" : "") + (devRow.modelData.known ? "" : " · 新"))
+                                                  : (devRow.on ? "已连接" : "")
                                             color: Qt.rgba(1, 1, 1, 0.75); font.pixelSize: 12
                                         }
                                     }
                                     TapHandler {
-                                        id: rowTap; gesturePolicy: TapHandler.ReleaseWithinBounds
+                                        id: rowTap
+                                        enabled: !devRow.busy
+                                        gesturePolicy: TapHandler.ReleaseWithinBounds
                                         onTapped: {
                                             backend.haptic()
-                                            if (win.page === "wifi") { if (!parent.modelData.inUse) backend.wifiConnect(parent.modelData.ssid, parent.modelData.uuid || "", parent.modelData.secured) }
-                                            else backend.btToggle(parent.modelData.mac, parent.modelData.connected)
+                                            if (win.page === "wifi") {
+                                                if (!devRow.modelData.inUse) {
+                                                    win.connectingKey = devRow.rowKey; connectReset.restart()
+                                                    backend.wifiConnect(devRow.modelData.ssid, devRow.modelData.uuid || "", devRow.modelData.secured)
+                                                }
+                                            } else {
+                                                win.connectingKey = devRow.rowKey; connectReset.restart()
+                                                backend.btToggle(devRow.modelData.mac, devRow.modelData.connected)
+                                            }
                                         }
                                     }
                                 }
@@ -947,6 +1102,9 @@ Window {
                             Rectangle {
                                 Layout.fillWidth: true; Layout.preferredHeight: 48; Layout.topMargin: 6; radius: 14
                                 color: win.tileBg(moreTap.pressed)
+                                Behavior on color { ColorAnimation { duration: 150 * win.k; easing.type: Easing.OutCubic } }
+                                scale: moreTap.pressed ? 0.97 : 1
+                                Press on scale {}
                                 border.width: 1; border.color: Qt.rgba(1, 1, 1, 0.10)
                                 Text { anchors.centerIn: parent; text: win.page === "wifi" ? "系统网络设置（连新网络、输密码）" : "系统蓝牙设置（配对新设备）"; color: "white"; font.pixelSize: 14; font.weight: Font.DemiBold }
                                 TapHandler { id: moreTap; gesturePolicy: TapHandler.ReleaseWithinBounds; onTapped: { backend.haptic(); backend.launch(win.page === "wifi" ? "systemsettings kcm_networkmanagement" : "systemsettings kcm_bluetooth"); backend.hide() } }
@@ -979,11 +1137,11 @@ Window {
                                     Layout.fillWidth: true; Layout.preferredHeight: 56
                                     radius: 14
                                     color: win.tileBg(allTap.pressed)
-                                    Behavior on color { ColorAnimation { duration: 150 } }
+                                    Behavior on color { ColorAnimation { duration: 150 * win.k; easing.type: Easing.OutCubic } }
                                     scale: allTap.pressed ? 0.97 : 1
-                                    Behavior on scale { NumberAnimation { duration: 160; easing.type: Easing.OutCubic } }
+                                    Press on scale {}
                                     opacity: busy ? 0.5 : 1
-                                    Behavior on opacity { NumberAnimation { duration: 150; easing.type: Easing.OutCubic } }
+                                    Behavior on opacity { NumberAnimation { duration: 150 * win.k; easing.type: Easing.OutCubic } }
                                     RowLayout {
                                         anchors { fill: parent; leftMargin: 16; rightMargin: 14 }
                                         spacing: 10
@@ -1023,6 +1181,7 @@ Window {
                                     TapHandler {
                                         id: allTap
                                         enabled: !arow.busy
+                                        longPressThreshold: 0.45
                                         gesturePolicy: TapHandler.ReleaseWithinBounds
                                         onTapped: { backend.haptic(); win.trayActivate(arow.modelData, arow.mapToItem(null, arow.width / 2, arow.height / 2)) }
                                         onLongPressed: { backend.haptic(); win.openTrayMenu(arow.modelData) }
@@ -1087,11 +1246,11 @@ Window {
                                         visible: !mrow.modelData.separator
                                         anchors.fill: parent; radius: 14
                                         color: mrow.on ? win.accent : win.tileBg(menuTap.pressed)
-                                        Behavior on color { ColorAnimation { duration: 150 } }
+                                        Behavior on color { ColorAnimation { duration: 150 * win.k; easing.type: Easing.OutCubic } }
                                         scale: menuTap.pressed ? 0.97 : 1
-                                        Behavior on scale { NumberAnimation { duration: 160; easing.type: Easing.OutCubic } }
+                                        Press on scale {}
                                         opacity: mrow.pending ? 0.5 : 1
-                                        Behavior on opacity { NumberAnimation { duration: 150; easing.type: Easing.OutCubic } }
+                                        Behavior on opacity { NumberAnimation { duration: 150 * win.k; easing.type: Easing.OutCubic } }
                                         RowLayout {
                                             anchors { fill: parent; leftMargin: 16; rightMargin: 14 }
                                             spacing: 10
@@ -1181,14 +1340,17 @@ Window {
                 anchors { horizontalCenter: parent.horizontalCenter; bottom: parent.bottom; bottomMargin: 12 }
                 width: 48; height: 5; radius: 2.5
                 color: Qt.rgba(1, 1, 1, handleDrag.active ? 0.6 : 0.32)
-                Behavior on color { ColorAnimation { duration: 150 } }
+                Behavior on color { ColorAnimation { duration: 150 * win.k; easing.type: Easing.OutCubic } }
             }
             DragHandler {
                 id: handleDrag
+                property real lastVy: 0
+                property real lastMoveMs: 0
                 target: null
                 xAxis.enabled: false
-                onActiveTranslationChanged: if (active) win.pushY = Math.min(0, activeTranslation.y)
-                onActiveChanged: if (!active) win.pushEnd(centroid.velocity.y, false)
+                onCentroidChanged: if (active) { lastVy = centroid.velocity.y; lastMoveMs = Date.now() }
+                onActiveTranslationChanged: if (active) win.pushMove(activeTranslation.y)
+                onActiveChanged: if (active) { lastVy = 0; lastMoveMs = Date.now(); win.pushBegin(activeTranslation.y) } else win.pushEnd(Date.now() - lastMoveMs > 80 ? 0 : lastVy, false)
             }
         }
     }
@@ -1197,18 +1359,21 @@ Window {
     Rectangle {
         id: toast
         readonly property bool shown: backend.toast !== ""
+        property string lastText: ""
+        Connections { target: backend; function onToastChanged() { if (backend.toast !== "") toast.lastText = backend.toast } }
         anchors { horizontalCenter: curtain.horizontalCenter; bottom: curtain.bottom; bottomMargin: 56 }
         width: Math.min(440, curtain.width - 2 * win.margin); height: toastText.implicitHeight + 24; radius: 14
         color: Qt.rgba(0.11, 0.12, 0.15, 0.96)
         border.width: 1; border.color: Qt.rgba(1, 1, 1, 0.10)
         opacity: shown ? 1 : 0; scale: shown ? 1 : 0.95
-        visible: opacity > 0
-        Behavior on opacity { NumberAnimation { duration: 180; easing.type: Easing.OutCubic } }
-        Behavior on scale { NumberAnimation { duration: 180; easing.type: Easing.OutCubic } }
+        visible: opacity > 0.005
+        Behavior on opacity { NumberAnimation { duration: 180 * win.k; easing.type: Easing.OutCubic } }
+        Behavior on scale { NumberAnimation { duration: 180 * win.k; easing.type: Easing.OutCubic } }
+        TapHandler { gesturePolicy: TapHandler.WithinBounds }
         Text {
             id: toastText
             anchors { left: parent.left; right: parent.right; margins: 16; verticalCenter: parent.verticalCenter }
-            text: backend.toast; wrapMode: Text.Wrap
+            text: backend.toast !== "" ? backend.toast : toast.lastText; wrapMode: Text.Wrap
             color: "white"; font.pixelSize: 14; font.weight: Font.DemiBold
         }
     }

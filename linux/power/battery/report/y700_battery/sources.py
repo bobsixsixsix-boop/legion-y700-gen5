@@ -29,7 +29,8 @@ BAT_SUPPLY = "qcom-battmgr-bat"            # the recorder's battery (recorder/sr
 FLIGHTREC_DIR = "/run/y700-flightrec"
 BOOT_ID = "/proc/sys/kernel/random/boot_id"
 RECORDER_COMM = "y700-batteryd"
-BAT_KEYS = ("status", "capacity", "charge_full", "charge_full_design", "cycle_count", "model_name")
+BAT_KEYS = ("status", "capacity", "charge_full", "charge_full_design", "cycle_count",
+            "state_of_health", "model_name")
 _STATUSES = ("charging", "discharging", "full", "not_charging", "unknown")
 
 
@@ -91,7 +92,8 @@ def live_battery(kv: dict[str, str], online: list[int]) -> LiveBattery:
                        plugged=st in ("charging", "full", "not_charging") or any(n == 1 for n in online),
                        charge_full_uah=_int(kv.get("charge_full")),
                        charge_full_design_uah=_int(kv.get("charge_full_design")),
-                       cycles=_int(kv.get("cycle_count")), model_name=model)
+                       cycles=_int(kv.get("cycle_count")),
+                       state_of_health=_int(kv.get("state_of_health")), model_name=model)
 
 
 def energy_fields(text: Optional[str]) -> dict[str, str]:
@@ -226,8 +228,10 @@ def _live(now: Optional[float], tz_offset_min: Optional[int]) -> Sources:
         text = _read(os.path.join(UPOWER_DIR, n))
         if text is not None:
             dat[n] = text
-    jtext = _run(["journalctl", "--user", "-o", "json", "--no-pager", "MESSAGE_ID=" + journal.CONSUMED_ID,
-                  "--since=@%d" % int(now - KEEP_DAYS * 86400)])
+    jcmd = ["journalctl", "--user", "-o", "json", "--no-pager", "MESSAGE_ID=" + journal.CONSUMED_ID]
+    if now >= upower.SANE_WALL:
+        jcmd.append("--since=@%d" % max(0, int(now - KEEP_DAYS * 86400)))
+    jtext = _run(jcmd)
     energy = _read_stable(os.path.join(FLIGHTREC_DIR, "energy"))
     return Sources(now=now, tz_offset_min=local_tz_offset_min(now) if tz_offset_min is None else tz_offset_min,
                    from_dir=None, state_dir=state, boot_id=boot_id, mono_now=mono_now, battery=battery,

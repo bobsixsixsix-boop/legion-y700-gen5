@@ -10,7 +10,9 @@
 # the pill -> /usr/local/bin/y700-battery (batpage-run.sh binds a staged copy over it when PAGE_BIN is not the
 # installed page) -> the page.
 # Steps and shots (OUT/*.png), each looked at by bp-look.py (DESIGN.md §8: nothing right of the right margin, the
-# segmented control and the list end on it, rows 76 apart, the window maximized); a FAIL prints SBBED_EXPECT_FAIL:
+# segmented control and the list end on it, rows 76 apart, the window maximized; since 11-13 also the control's shape,
+# `round`: the track's radius 18, the selected block 4 px inside its cell with radius 14 - a page from before fails
+# it, and `sel`, on every shot); a FAIL prints SBBED_EXPECT_FAIL:
 #   p0-since-full    ok.json, the start range (自上次充满 selected)
 #   p1-24h / p2-7d   a tap on that segment: its block selected, the page changed
 #   p3-detail        landscape: a tap on the first row, the detail replaces the list. Portrait: the page restarted with
@@ -120,7 +122,7 @@ open_page() {
     echo "=== $STEP: $rep $*" >> "$PLOG"
     Y700_BATTERY_REPORT="$BPD/$rep" "$PG" "$@" >> "$PLOG" 2>&1 &
     if ! waitpages 1; then bad "$STEP: no page window within 10 s of starting it on $rep (OUT/page.log)"; return 1; fi
-    sleep 1.2      # its first frames; the segmented control's block settles in 180 ms
+    sleep 1.2      # its first frames; the segmented control's block is placed without sliding
     pageinfo
     if [ "$BACT" != 1 ]; then
         # a window started from a shell has no activation token; the owner's comes from the launcher
@@ -166,7 +168,7 @@ pill() {
 pillok() { [ $PW -ge 30 ] && [ $PW -le 160 ] && [ $((PY1 - PY0)) -le 30 ] && [ $PX1 -ge $((SB_W - CCM - 45)) ] && [ $PX1 -le $((SB_W - CCM + 1)) ]; }
 
 # the checks for a page with a list: landscape has the list on the first screen, portrait only after a scroll (p9)
-FULL=max,margin,seg-right,sel; [ $LAND = 1 ] && FULL=$FULL,list-right,pitch
+FULL=max,margin,seg-right,sel,round; [ $LAND = 1 ] && FULL=$FULL,list-right,pitch
 ID7=$(python3 -I -c 'import json, sys; print(json.load(open(sys.argv[1], encoding="utf-8"))["ranges"]["7d"]["items"][0]["id"])' "$BPD/ok.json" 2>/dev/null)
 
 # ---------------- p0-p4: ok.json, the segments, a detail and back

@@ -10,10 +10,10 @@
 
 ## 设计
 
-LIVI 原样使用，另需一个 MFi 认证组件（不在本仓库）。10-23 起用 10.0.0，11-04 起用 10.3.0，全是官方 AppImage 原件。之前的 9.4.0 有个例外（10-20 至 10-23）：`livi-core` 和 `livi-gst-host` 两个文件是在平板上带上游 Siri 修复自编的（见进度「Siri、地图语音听不到」「换版 LIVI 10.0.0」）。
+LIVI 原样使用，另需一个 MFi 认证组件（不在本仓库）。10-23 起用 10.0.0，11-04 换 10.3.0，11-14 换 10.5.0，全是官方 AppImage 原件。10.5.0 起视频进程 `livi-gst-host` 改名叫 `livi-output`，下面写到 gst-host 的地方，10.5.0 下指的就是它。之前的 9.4.0 有个例外（10-20 至 10-23）：`livi-core` 和 `livi-gst-host` 两个文件是在平板上带上游 Siri 修复自编的（见进度「Siri、地图语音听不到」「换版 LIVI 10.0.0」）。
 
 - **LIVI**（github.com/f-io/LIVI，GPL-3.0-or-later）：现成的 Linux 车机 App，作者写明在 Ubuntu 26.04 上测过。
-  - 使用官方 `LIVI-10.3.0-linux-arm64.AppImage`（11-04 起，见下文「换版 LIVI 10.3.0」），sha256 `286b951d…74a2`；之前是 `LIVI-10.0.0-linux-arm64.AppImage`（10-23 起），sha256 `9ddce395…8911`，再之前是 `LIVI-9.4.0-linux-arm64.AppImage`，sha256 `38849d50…f4922`。三个都与 GitHub 发布页的 digest 一致。
+  - 使用官方 `LIVI-10.5.0-linux-arm64.AppImage`（11-14 起，见下文「换版 LIVI 10.5.0」），sha256 `5b3cb1bc…bb79`；之前依次是 `LIVI-10.3.0-linux-arm64.AppImage`（11-04 起，sha256 `286b951d…74a2`）、`LIVI-10.0.0-linux-arm64.AppImage`（10-23 起，sha256 `9ddce395…8911`）和 `LIVI-9.4.0-linux-arm64.AppImage`（sha256 `38849d50…f4922`），都与 GitHub 发布页的 digest 一致。
   - 它包办这些：全屏车机界面（10.0.0 起是 Slint 的 `livi-ui`，9.4.0 是 Electron）；后台程序 `livi-helperd`（Rust，经 sudoers 以 root 运行）；BlueZ 配对和 iAP2；自开 hostapd 热点；GStreamer 硬解；音频、麦克风、Siri。
   - 唯一缺的是 MFi 认证。它只认两种：板上 I²C 芯片（`/dev/i2c-<carPlayMfiI2cBus>`），或刷过机的 LIVI Link 加密狗。
 - **MFi 认证组件（不在本仓库）**：LIVI 从 `/dev/i2c-<carPlayMfiI2cBus>` 读认证协处理器（读写方式见 LIVI 的 `native/livi-helperd/crates/iap2-mfi/src/linux.rs`）。这里配的是总线 99（`carPlayMfiI2cBus` 99，`carPlayMfiPowerGpio` -1），启动器起 LIVI 前检查 `/dev/i2c-99` 在不在。LIVI 的 helper 只在启动时打开一次认证设备，那时设备必须已经存在。LIVI 本身一行不改。
@@ -24,7 +24,7 @@ LIVI 原样使用，另需一个 MFi 认证组件（不在本仓库）。10-23 �
 |---|---|
 | `livi/install-livi.sh` | 代替 LIVI 自带 install.sh 的安装脚本，平板上 root 运行，可重复跑。做了什么、哪些故意不做以及原因，写在脚本头注释里。第 0 步把解出来的目录改成 0755（10.0.0 的 AppImage 里是 0700，见「换版 LIVI 10.0.0」）。**跑之前先把仓库的整个 `livi/` 目录同步到平板**（10-23 发现平板上的副本是旧的）。新建的 LIVI 配置：仪表盘全关（9.4.0 的 dash3/dash4，10.0.0 的 `dashboard`；开着 iPhone 只给 30 帧）；车辆空调关（`carPlayVehicleClimate`，10.0.0）；打开无线 Android Auto；投屏 1600×1000（否则安卓手机的画面糊，10-20），dpi 是 0（10-20 设过 270，10.0.0 下 iPhone 的界面因此大一号，10-23 改回）。已有的配置不改，只在这几项不对时提示。第 6 步还写一条 KWin 规则 `y700-livi-fullscreen`，让 LIVI 的窗口全屏（10.0.0 自己不全屏）；已有就不动。这几项的原因见「换版 LIVI 10.0.0」的踩坑五到八。平板上的副本在 `/root/src-carplay-livi/` |
 | `livi/y700-carplay` | `/usr/local/bin/`，桌面图标的入口。启动前：确认 MFi 认证组件在（`/dev/i2c-99`）；拉起 avahi-daemon；设 `LIVI_GST_SINK`，让视频走 GPU 转换（原因见进度第 10 步「黑屏」）；设 `LIVI_GST_PRELOAD`，把下一行的色彩修正库挂进 gst-host（原因见「第四次实测」），再挂上系统的 `libwayland-client.so.0`（10.0.0 自带的 1.23 让 Mesa 的 EGL 加载失败、黑屏，见「换版 LIVI 10.0.0」踩坑四）。起 LIVI 后给刷新率守护写一份 livi-compositor 的播放状态，CarPlay 全屏时面板 60 Hz（见「帧率与刷新率」）。手机画面在来时（iPhone 和安卓手机都算），或者安卓手机的 AA 会话连着时（AA 画面静止时不发帧），用 `kde-inhibit` 挡住 PowerDevil 的闲置变暗和关屏（`keep_awake`，见「开车时自动变暗、息屏」）。iPhone 抢在热点网卡回来之前经蓝牙要 CarPlay、LIVI 因此卡住时，等热点起来后断开那台手机的蓝牙，让 LIVI 重新叫它（`unstick`，10-23，见「换版 LIVI 10.0.0」）。退出后（正常退出或崩溃）：停热点单元；若 NM 的 unmanaged 配置还在，跑 teardown；收掉残留的 root helper；删掉 LIVI 复制到 `/etc` 的 Wi‑Fi 配置副本（见进度第 10 步）；停 avahi。日志在 `~/.cache/y700-carplay/livi.log`（上一次的是 `.log.1`） |
-| `livi/y700-gst-colorimetry.c` | `install-livi.sh` 在平板上用 gcc 编成 `/usr/local/lib/y700-carplay/y700-gst-colorimetry.so`（不需要 GStreamer 头文件）。经 `LIVI_GST_PRELOAD` 成为 gst-host 的 LD_PRELOAD，把 iPhone 码流的色彩参数 `1:3:7:1` 报成 `1:3:5:1`，硬解才协商得过。原因、验证见进度第 10 步「第四次实测」 |
+| `livi/y700-gst-colorimetry.c` | `install-livi.sh` 在平板上用 gcc 编成 `/usr/local/lib/y700-carplay/y700-gst-colorimetry.so`（不需要 GStreamer 头文件）。经 `LIVI_GST_PRELOAD` 成为 gst-host（10.5.0 起叫 livi-output）的 LD_PRELOAD，把 iPhone 码流的色彩参数 `1:3:7:1` 报成 `1:3:5:1`，硬解才协商得过。原因、验证见进度第 10 步「第四次实测」 |
 | `livi/y700-carplay-boot-guard.service` | `/etc/systemd/system/`，排在 NetworkManager 之前。断电或复位后若留下 `99-livi-ap-unmanaged.conf`，开机时删掉，否则平板开机后没有 Wi‑Fi |
 | `livi/y700-carplay-ap-tune` | `/usr/local/sbin/`，root。LIVI 起的 hostapd 进 ENABLED 后：打开 DEBUG 日志；可选改成只用 WPA2‑PSK（默认不改）。原因和验证见进度第 10 步「复测」「第三次实测」 |
 | `livi/y700-carplay-ap-tune.service` | `/etc/systemd/system/`，不单独启用。`BindsTo=livi-wifi-ap.service`，开关是 `Y700_AP_SECURITY`（`livi` 默认 / `wpa2`）和 `Y700_AP_DEBUG`（`1`/`0`） |
@@ -42,7 +42,7 @@ LIVI 原样使用，另需一个 MFi 认证组件（不在本仓库）。10-23 �
 | `livi/test-guard.sh` | 实测时的自恢复。root 在平板上跑（`/root/src-carplay-livi/`）：`arm [分钟]` 用 systemd-run 定一个瞬时定时器（单元 `y700-carplay-test-guard`，默认 20 分钟）；`disarm` 取消；`restore` 照 LIVI 自己退出的路子收尾——给 livi-core 发 TERM，`y700-carplay` 随后停热点、teardown、收 helper、停 avahi——然后逐项复查，确认 wlp1s0 回到 NetworkManager 并连上；`state` 只看状态。不重启，不碰 config.json |
 | `livi/dev.f-io.livi.desktop` | 应用菜单 `~/.local/share/applications/`（文件名要和 LIVI 窗口的 app_id `dev.f-io.livi` 一致，任务栏图标才对得上），另存一份为桌面图标 `~/Desktop/CarPlay.desktop`（755） |
 
-下载件（LIVI AppImage）不进仓库：`LIVI-10.3.0-linux-arm64.AppImage`（111 MB）、之前的 `LIVI-10.0.0-linux-arm64.AppImage`（112 MB）和 `LIVI-9.4.0-linux-arm64.AppImage`（222 MB），从 LIVI 的 GitHub 发布页下载。
+下载件（LIVI AppImage）不进仓库：`LIVI-10.5.0-linux-arm64.AppImage`（111 MB）、之前的 `LIVI-10.3.0-linux-arm64.AppImage`（111 MB）、`LIVI-10.0.0-linux-arm64.AppImage`（112 MB）和 `LIVI-9.4.0-linux-arm64.AppImage`（222 MB），从 LIVI 的 GitHub 发布页下载。
 
 ## 进度
 
@@ -619,6 +619,41 @@ LIVI 原样使用，另需一个 MFi 认证组件（不在本仓库）。10-23 �
     2. 把换版之前那版 `linux/carplay/livi/`（公开仓库的提交 4240ea7）整个传到 `/root/src-carplay-livi/`，跑它的 `install-livi.sh`。sudoers、启动器、desktop 文件会换回 10.0.0 的路径。udev 规则会写成版本 6；不重跑的话，10.0.0 见到版本 7 的规则对不上，会装回带安卓行的原版。
     3. config.json 不用改：10.0.0 读配置只认它自己的键，10.3.0 新加的键它不读。热点那三样，10.0.0 下次开无线时会自己装回它那份。
 - [x] **CarPlay Ultra（11-07 试过一次，不做）**：只改 config.json 的主题和车型键试了一次。iPhone 重新配对后换上了 Ultra 界面，但只占屏幕上面一条，空调页一直转圈；LIVI 这边的 Ultra 通道（`uiSync`）没建起来，日志显示是 iPhone 没开这条通道。普通 CarPlay 没受影响。作者叫停，当晚整份还原了配置，Ultra 不再做。试验脚本和记录不随公开仓库发布。
+- [ ] **换版 LIVI 10.5.0（11-14：装好了，无线空跑通过；等车内 iPhone 实测）**。
+  - **版本**：10.5.0（tag `748ec942`，11-13 发布）。10.4.0（11-04）只改了 livi-link 的 OTA，没单独换。
+  - **下载**：官方 `LIVI-10.5.0-linux-arm64.AppImage`，111 MB（116652552 字节），sha256 `5b3cb1bc…bb79`，和发布页的 digest 一致。
+  - **10.5.0 里和我们有关的变化**（读源码核对过）：
+    - **视频进程改名**（`6ac88bab`）：`resources/gst-host/livi-gst-host` 改成 `resources/output/livi-output`，日志 `gst-host.log` 改成 `output.log`。
+    - **sudoers 模板改用占位符**（`72230aef`）：`Cmnd_Alias LIVI_HELPER = __HELPER__`，以前写的是 `/home/__USERNAME__/.config/LIVI/driver/livi-helperd`。热点单元模板多了 `LIVI_USER_DATA`。
+    - **热点的 teardown 挪到 `ExecStopPost`**（`d19f8cdd`）。我们的 drop-in 不碰 Exec 那几行，不冲突。
+    - **LIVI 先等热点起来再叫手机**（`fccbfebe`，最多等 30 秒）。这就是 `unstick` 在兜的那个老问题（见「换版 LIVI 10.0.0」），上游修了根。
+    - **控制通道要先 pair-verify**（`e0459463`），之前的请求回 470。
+    - **GStreamer 包换成 1.28.9**，包里照旧带 libwayland-client 1.23.1，所以系统那份照旧要挂。
+    - **新功能 AirPlay 投屏接收**（`23b772db`），开关 `airplayEnabled` 默认关，平板上也是关的。
+    - 没变的：udev 规则（仍是版本 7）、MFi 的 I²C 协议、4000 口的遥测和胎压字段、`KEPT_WHILE_PARKED`、我们用的环境变量和配置键、gvfs 保护。
+  - **改了的文件**：
+    - `livi/install-livi.sh`：`LIVI=/opt/livi-10.5.0`；第 2 步的 sed 两种写法都替换（老路径和 `__HELPER__`）。**不改的话**，装进去的 sudoers 里 `LIVI_HELPER` 那行还是 `__HELPER__`，`visudo -c` 过不了或者 helper 起不来。
+    - `livi/y700-carplay`：`CORE`、`HELPER` 指向 10.5.0；`keep_awake` 看的日志改成 `output.log`。**不改的话**，保持亮屏永远看不到画面，开车时照样闲置变暗、息屏。
+    - `livi/test-guard.sh`、`livi/dryrun-wireless.sh`：路径；空跑的残留进程表加上 `livi-output`，日志标签加上 `[devices]`。
+    - `livi/dev.f-io.livi.desktop`：图标和说明指向 10.5.0。10.5.0 的 `livi.png` 换了新图（sha256 `1836c664…`）。
+    - `livi/y700-gst-colorimetry.c`：只改注释。
+    - `tools/y700-checklist.py`：进程名和日志改成两个都认（`OUTPUT_PROCS`、`OUTPUT_LOGS`，新名在前），回滚到 10.3.0 也不误报。自测加了 S13q13–q17（新旧日志一新一旧、两个都旧、回滚的进程名、回滚时缺库、启动器和体检看的是同一个日志）。
+  - **有意不做**：
+    - **`unstick` 留着**：它只在 LIVI 卡住时才出手，不卡就什么也不做。上游修了以后这次空跑它没出手。等车里实测几次都没出手，再考虑删。
+    - **不开 AirPlay**：默认关着，开了会多发布一个服务。要的话在 LIVI 设置里打开（要重启 LIVI）。
+    - **保留 10.3.0**：`/opt/livi-10.3.0` 留着回滚。
+  - **无线空跑（11-14，`dryrun-wireless.sh`）**：
+    - 第一次开着无线启动时，livi-core 照旧重装了热点那三样：`/usr/local/sbin/livi-helperd` 和 10.5.0 的逐字节相同，sudoers 和热点单元也重写了。我们的 drop-in 照样挂得上：ap-settle 重载 ath12k 用了 1.6 s，ps-restore 也跑了。
+    - 蓝牙：`[hfp] HF profile registered`、`[aa] profile registered (RFCOMM ch 8)`、`[aa] BLE advertisement registered`、`_airplay._tcp` 发布了。网卡名是「Y700 CarPlay」，可发现，AA 的 UUID 在，TCP 5277 在听。
+    - 热点：`AP up — ssid=Y700 CarPlay ip=10.10.0.1 channel=36 (5180 MHz) width=80MHz 802.11ax`。
+    - **新的叫手机顺序**：`[devices] paging waits for the access point` → `the access point is up, paging starts`，之后才叫手机。iPhone 没抢跑，`unstick` 没出手。
+    - **实连验证**：蓝牙 `MFi auth succeeded`、`pair-verify M3->M4, verified`、MFi4 认证通过；隧道 `CarPlayStartSession`、`main video: first frame at the decoder`，`output.log` 里是 `codec=h265 decoder=v4l2h265dec (hw)`、`DMA_DRM NV12 1600x1000`；保持亮屏按预期认到画面并放开。空跑没有界面（`LIVI_NO_UI=1`），帧率、声音、全屏留待车内实测。
+    - 退出：`LIVI exited rc=0`，guard restore 之后没有残留进程，热点单元 inactive，NM 的 unmanaged 配置撤了，Wi‑Fi 回到原来的网络，省电恢复，体检 CarPlay 一项 OK。
+  - **回滚到 10.3.0**（10.5.0 用不了时）：
+    1. 退出 LIVI，`ln -sfn livi-10.3.0 /opt/livi`。
+    2. 把换版之前那版 `linux/carplay/livi/` 传到 `/root/src-carplay-livi/`，跑它的 `install-livi.sh`。sudoers、启动器、desktop 文件会换回 10.3.0 的路径。udev 规则两版一样。
+    3. 体检不用换回去：新版两个进程名都认。
+    4. config.json 不用改：10.3.0 不认 10.5.0 新加的键（比如 `airplayEnabled`），会忽略。热点那三样，10.3.0 下次开无线时会自己装回它那份。
 
 ## 已知副作用（要告诉作者）
 

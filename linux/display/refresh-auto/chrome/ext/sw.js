@@ -28,7 +28,7 @@ function openHost() {
     // for our own disconnect().
     console.warn("y700 video state host:", chrome.runtime.lastError && chrome.runtime.lastError.message);
     stale = stale || sent !== ""; // its file may still say playing
-    retryMs = Date.now() - openedAt > 30000 ? 2000 : Math.min(retryMs * 2, 60000);
+    retryMs = Date.now() - openedAt > 30000 ? 2000 : Math.min(retryMs * 2, 24000);
     host = null; sent = "";
     retryAt = Date.now() + retryMs;
     setTimeout(push, retryMs + 50);
@@ -42,7 +42,17 @@ function push() {
     if (s.playing && (!best || s.fullscreen > best.fullscreen || (s.fullscreen === best.fullscreen && s.area > best.area))) best = s;
   }
   if (!best) {
-    if (!host && stale && openHost()) stale = false; // a fresh host just to remove the dead one's file (same name)
+    if (!host && stale) {
+      // Do NOT disconnect synchronously right after connectNative(): Chromium spawns the native host
+      // asynchronously, so same-tick disconnect tears down the channel before the host ever starts.
+      // Send playing:0 and let the host unlink the stale file and exit on its own.
+      const h = openHost();
+      if (h) {
+        try { h.postMessage({playing: 0, fullscreen: 0, osd: 0, danmaku: 0, fps: 0, why: ""}); stale = false; } catch (e) { host = null; }
+      }
+      sent = "";
+      return;
+    }
     if (host) { host.disconnect(); host = null; } // the host sees EOF and removes its file
     sent = "";
     return;

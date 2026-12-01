@@ -224,6 +224,9 @@ fn open_dev(name: &str) -> Option<Dev> {
 }
 
 pub fn is_edge(pos: (i32, i32), max: (i32, i32), permille: u32) -> bool {
+    if max.0 <= 0 || max.1 <= 0 {
+        return false;
+    }
     let m = |mx: i32| (mx as i64 * permille as i64 / 1000) as i32;
     let (mx, my) = (m(max.0), m(max.1));
     pos.0 >= 0 && pos.1 >= 0 && (pos.0 <= mx || pos.1 <= my || pos.0 >= max.0 - mx || pos.1 >= max.1 - my)
@@ -238,6 +241,9 @@ fn gpu_lowest(gpu: &Path) -> Option<u64> {
 }
 fn gpu_min(gpu: &Path) -> Option<u64> {
     fs::read_to_string(gpu.join("min_freq")).ok()?.trim().parse().ok()
+}
+fn gpu_max(gpu: &Path) -> Option<u64> {
+    fs::read_to_string(gpu.join("max_freq")).ok()?.trim().parse().ok()
 }
 
 /// the GPU floor of the active profile in `tb323fu-ctl gpu` output (MHz): `Profile: <name>`, and under `Floors:` the
@@ -285,11 +291,13 @@ fn base_floor(gpu: &Path) -> u64 {
     helper.max(held).max(gpu_lowest(gpu).unwrap_or(0))
 }
 
-/// --release / start-up: a min_freq left at the boost value (daemon killed while boosted) goes back to the base floor
+/// --release / start-up: a min_freq left at the boost value (daemon killed while boosted) goes back to the base floor.
+/// devfreq clamps min_freq readback to max_freq (e.g. gpu-floor's 500 MHz cap), so compare against hz.min(gpu_max).
 pub fn release(c: &BoostCfg) {
     let gpu = Path::new(GPU);
     let hz = c.mhz as u64 * 1_000_000;
-    if c.mhz > 0 && gpu_min(gpu).map_or(false, |m| m >= hz) {
+    let eff = gpu_max(gpu).map_or(hz, |mx| hz.min(mx));
+    if c.mhz > 0 && gpu_min(gpu).map_or(false, |m| m >= eff) {
         let lo = base_floor(gpu);
         if lo > 0 && lo < hz && gpu_write(gpu, lo) {
             eprintln!("touch boost: GPU min_freq back to {} MHz", lo / 1_000_000);
@@ -387,11 +395,12 @@ pub fn run(c: BoostCfg) {
                 }
             }
         }
-        if lifted && !devs.iter().any(|d| d.down) {
-            s.up(Instant::now()); // the last finger on any touch device
-        }
+        let was_down = devs.iter().any(|d| d.down);
         if changed || gone {
             rescan(&mut devs);
+        }
+        if (lifted || (gone && was_down)) && !devs.iter().any(|d| d.down) {
+            s.up(Instant::now()); // the last finger on any touch device lifted or device unplugged
         }
         let now = Instant::now();
         let (want, at) = s.tick(now, &c);

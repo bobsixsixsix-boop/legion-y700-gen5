@@ -1,12 +1,58 @@
 #!/bin/sh
-# y700-hudinfo: the game overlay's status line on the command line, e.g.
-#   60Hz | CPU 3% 1228MHz 33C | GPU 0% 160MHz 31C | SKIN 29C | 0.6W batt
-# While the overlay (y700-hud-overlay.service) runs with the screen on, its cache - written every sample, at most
-# 6 s old - is printed at once. Otherwise (overlay off, or screen off: it does not sample then) the overlay's
-# binary takes one sample over a 1 s window (`y700-hud-overlay --line`, no window, no cache files).
-# Until 2026-10-17 this was a shell sampler of its own (~30 processes and 52 ms of CPU per sample) that the
-# overlay also used; the sampling and its rules now live only in overlay/src/sampler.rs.
+# y700-hudinfo: live performance line OR recent post-game session summaries (--sessions / --last).
+#   y700-hudinfo             live performance status line
+#   y700-hudinfo --sessions  recent game sessions (avg FPS, 1% Low, peak temps, RAM, avg power)
+#   y700-hudinfo --last      one-line summary of the most recent game session
 R=${XDG_RUNTIME_DIR:-/tmp}; CACHE=$R/y700-hud.txt
+SESS=${XDG_STATE_HOME:-$HOME/.local/state}/y700-hud-sessions.jsonl
+
+case "${1:-}" in
+--sessions|--history|--last)
+	python3 - "$SESS" "$1" <<'PY'
+import datetime, json, pathlib, sys
+p = pathlib.Path(sys.argv[1])
+mode = sys.argv[2]
+if not p.exists():
+    print("暂无游戏战绩记录（单局游玩 ≥30 秒后自动保存）")
+    sys.exit(0)
+rows = []
+for line in p.read_text(encoding="utf-8", errors="replace").splitlines():
+    line = line.strip()
+    if not line:
+        continue
+    try:
+        rows.append(json.loads(line))
+    except Exception:
+        pass
+if not rows:
+    print("暂无游戏战绩记录（单局游玩 ≥30 秒后自动保存）")
+    sys.exit(0)
+def fmt_dur(s):
+    s = int(s)
+    h, r = divmod(s, 3600)
+    m, sec = divmod(r, 60)
+    return f"{h}h{m:02d}m" if h else (f"{m}m{sec:02d}s" if m else f"{sec}s")
+if mode == "--last":
+    r = rows[-1]
+    pwr = f" · {r['avg_w']:.1f}W" if r.get("avg_w") is not None else ""
+    print(f"{r['name']} ({fmt_dur(r['dur_s'])}) | 均帧 {r['avg_fps']:.0f} FPS · 1%L {r['low1_fps']:.0f} FPS{pwr} · 机身{r['peak_skin_c']}°C · 内存{r['peak_mem_gb']:.1f}G")
+    sys.exit(0)
+print(f"{'时间':14s}  {'游戏':20s}  {'时长':7s}  {'均帧':6s}  {'1%Low':6s}  {'均功耗':6s}  {'机身峰':6s}  {'内存峰':6s}")
+for r in reversed(rows[-15:]):
+    t = datetime.datetime.fromtimestamp(r.get("ts", 0)).strftime("%m-%d %H:%M")
+    name = (r.get("name") or "Game")[:20]
+    dur = fmt_dur(r.get("dur_s", 0))
+    fps = f"{r.get('avg_fps', 0):.0f} FPS"
+    low = f"{r.get('low1_fps', 0):.0f} FPS"
+    w = f"{r['avg_w']:.1f}W" if r.get("avg_w") is not None else "--"
+    sk = f"{r.get('peak_skin_c', 0)}°C"
+    mem = f"{r.get('peak_mem_gb', 0):.1f}G"
+    print(f"{t:14s}  {name:20s}  {dur:7s}  {fps:6s}  {low:6s}  {w:6s}  {sk:6s}  {mem:6s}")
+PY
+	exit 0
+	;;
+esac
+
 if systemctl --user is-active --quiet y700-hud-overlay.service 2>/dev/null &&
    [ $(( $(date +%s) - $(stat -c %Y "$CACHE" 2>/dev/null || echo 0) )) -le 10 ]; then
 	cat "$CACHE"

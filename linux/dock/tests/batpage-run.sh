@@ -18,7 +18,7 @@
 # Root. Refuses while the screen is on (--force runs anyway): each size taps the pill twice, two real haptic ticks
 # (the bed's control centre opens the motors); the bed itself touches nothing of the real session. About 3 minutes.
 set -u
-HERE=$(cd "$(dirname "$0")" && pwd); U=user
+HERE=$(cd "$(dirname "$0")" && pwd); U=$(getent passwd 1000 | cut -d: -f1)
 FORCE=0; [ "${1:-}" = --force ] && { FORCE=1; shift; }
 OUT=$(readlink -m "${1:-/home/$U/batpage}")
 INST=/usr/local/libexec/y700-battery-page; ENTRY=/usr/local/bin/y700-battery

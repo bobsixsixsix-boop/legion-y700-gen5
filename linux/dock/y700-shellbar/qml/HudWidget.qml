@@ -1,19 +1,7 @@
-// The performance numbers as a desktop widget (10-22: a widget on the desktop, the status bar only over an app):
-// on the desktop the status bar keeps only its clock and the numbers sit in a card at the top left, its edge under
-// the clock's; in an app they are a line in the status bar instead (HudLine.qml). Same thresholds (hud.js).
-// Layout (second round, 10-22 afternoon: the first layout of the widget looked unbalanced): a 3 x 2 grid
-// where every cell is the same two lines, a label over one reading. Row 1 is the power row and is the whole "mini"
-// step (rate | the device's draw | the battery: level, or what goes in or out of it on the charger); row 2 is the
-// temperature row (skin | CPU | GPU, the load small in the label). The outer columns are flush with the card's
-// edges (left column left-aligned, right column right-aligned) and the middle one is centred on the card, so the
-// insets are the same 16 px on both sides whatever the numbers are. No clock speeds, volts or charger protocol:
-// on the desktop the device idles and they say nothing; the status bar line in an app still has the speeds.
-// Material: flat - KWin blur behind a dark veil and a 1 px rim, no sheen; darker than the dock on purpose, so
-// white text stays readable over a light sky (the first round's light glass was not). Warnings only where something
-// is wrong (temperatures, the draw, throttling, a low frame rate), in lighter tints that keep their contrast here.
-// Layer-shell Bottom layer (src/main.cpp): above the wallpaper and the desktop icons, under every window; scope
-// "dock", so the task switcher draws it on its desktop layer with the dock. Takes no touches and does nothing when
-// tapped. Nothing animates: a number changing is not an event.
+// Symmetrical 3x3 desktop performance widget for Tablet Mode:
+//   Row 1 (mini + full): FPS/Hz (with 1%L tag in game) | Whole-device draw | Battery / Charging
+//   Row 2 (full):        Skin temp (降频 tag if THR)    | CPU temp + load%  | GPU temp + load%
+//   Row 3 (full):        Download speed                | RAM (GB + %)      | Upload speed
 import QtQuick
 import QtQuick.Window
 import "hud.js" as H
@@ -26,9 +14,6 @@ Window {
     readonly property bool mini: hud.mode === "mini"
     readonly property var chg: H.charger(kv)
 
-    // geometry: 16 px clear all round (the top to the label's ink; the bottom from the last baseline, 17: the digits'
-    // ink reaches into the baseline's row); a cell is a label (baseline 11) over a reading (baseline 42); rows 61
-    // apart (18 px clear from a reading to the next label); 20 px at least between columns
     readonly property int pad: 16
     readonly property int padB: 17
     readonly property int labBase: 11
@@ -39,9 +24,6 @@ Window {
     readonly property color dim: Qt.rgba(1, 1, 1, 0.74)
     readonly property color loadInk: Qt.rgba(1, 1, 1, 0.9)
 
-    // the alarm colours on this card: hud.js's red and green are the system's, too dark on a veil over a bright
-    // sky (red came out 2.1:1 on the bed's bright wallpaper); the same hues lighter, 3.4:1 and 4.6:1 there. Amber
-    // keeps its own (5.3:1).
     function tint(c) { return c === H.BAD ? "#ff847a" : c === H.GOOD ? "#5fdc7f" : c }
     function num(k) { return H.num(kv, k) }
     function has(k) { return H.has(kv, k) }
@@ -50,16 +32,19 @@ Window {
     FontMetrics { id: fBig; font.pixelSize: 26; font.weight: Font.DemiBold; font.features: { "tnum": 1 } }
     FontMetrics { id: fUnit; font.pixelSize: 14; font.weight: Font.DemiBold }
     function readW(v, u) { return fBig.advanceWidth(v) + (u ? 3 + fUnit.advanceWidth(u) : 0) }
-    // each column as wide as the widest label or reading it can show (tabular figures)
-    readonly property int w0: Math.ceil(Math.max(readW("120", "FPS"), readW("56", "°C"), fLab.advanceWidth("机身 降频")))
-    readonly property int w1: Math.ceil(Math.max(readW("18.8", "W"), readW("99", "°C"), fLab.advanceWidth("整机功耗"),
-                                                 fLab.advanceWidth("CPU") + 6 + fLab.advanceWidth("100 %")))
+    readonly property int w0: Math.ceil(Math.max(readW("120", "FPS"), readW("56", "°C"),
+                                                 fLab.advanceWidth("帧率") + 6 + fLab.advanceWidth("1%L 120"),
+                                                 fLab.advanceWidth("机身 降频"), readW("888", "MB/s")))
+    readonly property int w1: Math.ceil(Math.max(readW("18.8", "W"), readW("99", "°C"), readW("14.8", "G"),
+                                                 fLab.advanceWidth("整机功耗"),
+                                                 fLab.advanceWidth("CPU") + 6 + fLab.advanceWidth("100 %"),
+                                                 fLab.advanceWidth("内存") + 6 + fLab.advanceWidth("100 %")))
     readonly property int w2: Math.ceil(Math.max(readW("+21.4", "W"), readW("100", "%"), readW("99", "°C"),
-                                                 fLab.advanceWidth("供电不足"), fLab.advanceWidth("GPU") + 6 + fLab.advanceWidth("100 %")))
+                                                 fLab.advanceWidth("供电不足"), fLab.advanceWidth("GPU") + 6 + fLab.advanceWidth("100 %"),
+                                                 readW("888", "MB/s")))
 
-    // the middle column centred on the card, the outer ones flush with its edges
     width: pad * 2 + Math.max(w0, w2) * 2 + gapX * 2 + w1
-    height: pad + pitch + valBase + padB
+    height: pad + 2 * pitch + valBase + padB
     color: "transparent"
     flags: Qt.FramelessWindowHint
     title: "y700-hud-widget"
@@ -75,11 +60,8 @@ Window {
         shell.log("hud widget: " + (visible ? "shown " + hud.mode + " " + cardSize() : "hidden"));
     }
     function cardSize() { return Math.round(card.width) + "x" + Math.round(card.height) }
-    function logSize() { if (visible) shell.log("hud widget: " + hud.mode + " " + cardSize()) }   // the bed reads it
+    function logSize() { if (visible) shell.log("hud widget: " + hud.mode + " " + cardSize()) }
 
-    // the battery cell, in words read at a glance: off the charger the level; charging the rate into the
-    // battery (快充 from 10 W: a PD charger tapering near full says 充电); a charger too weak to run the device (a
-    // 5 V computer port) the rate out of it; on the charger and holding, full or not
     readonly property var batt: {
         const pct = has("bat_pct") ? String(Math.round(num("bat_pct"))) : "—";
         if (!chg.on) return { label: "电池", value: pct, unit: has("bat_pct") ? "%" : "", color: H.INK };
@@ -87,6 +69,8 @@ Window {
         if (chg.showRate) return { label: "供电不足", value: "−" + (-chg.batW).toFixed(1), unit: "W", color: H.INK };
         return { label: num("bat_pct") >= 99 ? "已充满" : "插电", value: pct, unit: has("bat_pct") ? "%" : "", color: H.INK };
     }
+    readonly property var rx: has("net_rx") ? H.speed(num("net_rx")) : null
+    readonly property var tx: has("net_tx") ? H.speed(num("net_tx")) : null
 
     Item {
         id: card
@@ -103,10 +87,12 @@ Window {
             border.color: Qt.rgba(1, 1, 1, 0.10)
         }
 
-        // ---- row 1: the power row (= mini)
+        // ---- row 1: rate | power | battery
         Cell {
             col: 0; row: 0
             label: win.has("fps") ? "帧率" : "刷新率"
+            tag: win.has("fps") && win.has("fps_1p") ? ("1%L " + Math.round(win.num("fps_1p"))) : ""
+            tagColor: win.has("fps_1p") ? win.tint(H.color("fps_1p", win.num("fps_1p"), win.loadInk)) : win.loadInk
             value: win.has("fps") ? Math.round(win.num("fps")) : win.has("hz") ? Math.round(win.num("hz")) : "—"
             unit: win.has("fps") ? "FPS" : win.has("hz") ? "Hz" : ""
             valueColor: win.has("fps") ? win.tint(H.color("fps", win.num("fps"))) : win.has("hz") ? H.INK : win.dim
@@ -114,7 +100,6 @@ Window {
         Cell {
             col: 1; row: 0
             label: "整机功耗"
-            // on PPS the charge pumps carry the charge and the input is not measured, so neither is the draw
             value: win.has("sys_w") ? win.num("sys_w").toFixed(1) : "—"
             unit: win.has("sys_w") ? "W" : ""
             valueColor: win.has("sys_w") ? win.tint(H.color("sys_w", win.num("sys_w"))) : win.dim
@@ -124,7 +109,7 @@ Window {
             label: win.batt.label; value: win.batt.value; unit: win.batt.unit; valueColor: win.batt.color
         }
 
-        // ---- row 2: the temperature row (the full step only)
+        // ---- row 2: skin | CPU | GPU
         Cell {
             col: 0; row: 1; visible: !win.mini
             label: "机身"
@@ -144,12 +129,30 @@ Window {
             value: Math.round(win.num("gpu_c")); unit: "°C"
             valueColor: win.tint(H.color("gpu_c", win.num("gpu_c")))
         }
+
+        // ---- row 3: download | RAM | upload (symmetrical 3x3)
+        Cell {
+            col: 0; row: 2; visible: !win.mini
+            label: "下载"
+            value: win.rx ? win.rx[0] : "—"; unit: win.rx ? win.rx[1] + "B/s" : ""
+            valueColor: win.rx ? H.INK : win.dim
+        }
+        Cell {
+            col: 1; row: 2; visible: !win.mini
+            label: "内存"
+            tag: win.has("mem_pct") ? (Math.round(win.num("mem_pct")) + " %") : ""
+            value: win.has("mem_gb") ? win.num("mem_gb").toFixed(1) : "—"
+            unit: win.has("mem_gb") ? "G" : ""
+            valueColor: win.has("mem_pct") ? win.tint(H.color("mem_pct", win.num("mem_pct"))) : win.dim
+        }
+        Cell {
+            col: 2; row: 2; visible: !win.mini
+            label: "上传"
+            value: win.tx ? win.tx[0] : "—"; unit: win.tx ? win.tx[1] + "B/s" : ""
+            valueColor: win.tx ? H.INK : win.dim
+        }
     }
 
-    // a label (and a tag after it: the load, or 降频) over a reading (a number and its unit 3 px after it), on
-    // baselines, so the CJK font's tall line box moves nothing. Column 0 is left-aligned at the card's left inset,
-    // column 2 right-aligned at its right inset, column 1 centred on the card; the label and the reading of a cell
-    // share that edge or axis. Whole pixels throughout.
     component Cell: Item {
         id: cell
         property int col

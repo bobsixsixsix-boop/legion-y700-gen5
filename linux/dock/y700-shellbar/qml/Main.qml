@@ -6,6 +6,7 @@
 //   gridWin    all apps, full screen, from the dock's first button
 //   bannerWin  notification banners at the top - and the notification server itself (Banners.qml)
 //   backWin    the stage manager's blurred backdrop, Bottom layer, while the KWin script says so (Backdrop.qml)
+//   trayMenuWin  a status bar icon's menu, the whole screen while it is up, Overlay layer (TrayMenu.qml)
 import QtQuick
 import QtQuick.Window
 import org.kde.taskmanager as TaskManager
@@ -36,6 +37,17 @@ QtObject {
     // brings it up for a few seconds
     property bool revealed: false
     property bool gridOpen: false
+    property bool dragActive: false
+    // Burn-in care for an OLED panel: the bars and the dock walk eight positions on a small ring, one step every
+    // 3 minutes. wuji: OLED; Gen5's LCD stays at 0, 0 (shell.oledPanel reads /proc/device-tree/compatible).
+    property int shiftStep: 0
+    readonly property var shiftTable: [[0, 0], [1, 0], [2, 1], [1, 2], [0, 1], [-1, 2], [-2, 1], [-1, 0]]
+    readonly property int shiftX: shell.oledPanel ? shiftTable[shiftStep][0] : 0
+    readonly property int shiftY: shell.oledPanel ? shiftTable[shiftStep][1] : 0
+    property Timer shiftTimer: Timer {
+        interval: 180000; running: shell.oledPanel; repeat: true
+        onTriggered: root.shiftStep = (root.shiftStep + 1) % root.shiftTable.length
+    }
     // The swipe that reveals also opened the cards for a moment: the switcher minimized everything and gives the
     // app back as the call arrives, so onDesktop / activeId flip around it (bed, 2026-10-22: one reveal in two was
     // lost). Those flips within revealGrace ms of a reveal do not put the dock away; later ones (home, another app) do.
@@ -43,12 +55,12 @@ QtObject {
     property real revealAt: 0
     function settled() { return Date.now() - revealAt > revealGrace }
     onOnDesktopChanged: {
-        if (revealed) shell.log("onDesktop " + onDesktop + (settled() ? ": dock away" : ": kept (just revealed)"));
-        if (settled()) revealed = false;
+        if (revealed) shell.log("onDesktop " + onDesktop + (settled() && !dragActive ? ": dock away" : ": kept (just revealed or dragging)"));
+        if (settled() && !dragActive) revealed = false;
     }
     onActiveIdChanged: {
-        if (revealed) shell.log("active " + activeId + (settled() ? ": dock away" : ": kept (just revealed)"));
-        if (settled()) revealed = false;
+        if (revealed) shell.log("active " + activeId + (settled() && !dragActive ? ": dock away" : ": kept (just revealed or dragging)"));
+        if (settled() && !dragActive) revealed = false;
         if (activeId) touchRecent(activeId);
     }
     property Timer revealTimer: Timer { interval: 4000; onTriggered: root.revealed = false }
@@ -72,8 +84,22 @@ QtObject {
             root.heldTimer.interval = Math.max(1, ms);
             root.heldTimer.restart();
         }
+        // a drag and drop anywhere: the dock comes up and stays while it lasts (a drop target for its apps)
+        // a tap on the status bar (src/main.cpp Puller): on a background app's icon its menu opens. Not through the
+        // pull strip while the bar is under a fullscreen app (the icon is not to be seen), nor under the sheet
+        function onBarTapped(x, strip) {
+            if (shell.ccOpen || (strip && root.fullscreenActive && !root.barOverlay)) return;
+            const k = root.statusWin.slotAt(x);
+            if (k) root.trayMenuWin.toggle(k);
+        }
+        function onDraggingRequested(on) {
+            shell.log("drag " + (on ? "started" : "ended"));
+            root.dragActive = on;
+            if (on && !root.gridOpen) { root.revealAt = Date.now(); root.revealed = true; root.revealTimer.stop() }
+            else if (!on) root.revealed = false;
+        }
     }
-    function keepRevealed() { if (revealed) revealTimer.restart() }
+    function keepRevealed() { if (revealed && !dragActive) revealTimer.restart() }
 
     property TaskManager.TasksModel tasks: TaskManager.TasksModel {
         sortMode: TaskManager.TasksModel.SortLastActivated
@@ -91,6 +117,7 @@ QtObject {
             readonly property bool active: model.IsActive === true
             readonly property bool skip: model.SkipTaskbar === true
             readonly property bool fullscreen: model.IsFullScreen === true
+            readonly property int pid: model.AppPid || 0
             onIndexChanged: Qt.callLater(root.recompute)
             onAppIdChanged: Qt.callLater(root.recompute)
             onIsWindowChanged: Qt.callLater(root.recompute)
@@ -98,6 +125,7 @@ QtObject {
             onActiveChanged: Qt.callLater(root.recompute)
             onSkipChanged: Qt.callLater(root.recompute)
             onFullscreenChanged: Qt.callLater(root.recompute)
+            onPidChanged: Qt.callLater(root.recompute)
         }
         onObjectAdded: Qt.callLater(root.recompute)
         onObjectRemoved: Qt.callLater(root.recompute)
@@ -115,18 +143,20 @@ QtObject {
     }
 
     function recompute() {
-        const list = [];
+        const list = [], wins = [];
         let shown = 0, active = "", fs = false;
         for (let i = 0; i < rows.count; i++) {
             const o = rows.objectAt(i);
             if (!o || !o.isWindow || o.skip) continue;
             const id = desktopId(o.appId);
             list.push({ row: i, id: id, active: o.active, minimized: o.minimized });
+            wins.push({ pid: o.pid, id: id });
             if (!o.minimized) shown++;
             if (o.active && !o.minimized) active = id;
             if (o.active && !o.minimized && o.fullscreen) fs = true;
         }
         winRows = list;
+        bgApps.setWindows(wins);   // which apps have no window (src/background.cpp; it drops a list it already has)
         if (shown > 0 || Date.now() >= heldUntil) onDesktop = shown === 0;
         fullscreenActive = fs;
         if (!seeded && list.length) {
@@ -141,6 +171,36 @@ QtObject {
         recents = [id].concat(recents.filter(x => x !== id)).slice(0, 8);
     }
 
+    // files dropped on a dock icon: always a new start with them (a running app gets them through its own single
+    // instance handling, as from a file manager)
+    function openWith(id, urls, fromWin, alreadySplit) {
+        shell.log("drop on " + id + ": " + urls.length + " item(s)");
+        if (!alreadySplit) shell.splitNext();   // the app comes up beside the one the file came from
+        apps.openWith(id, urls, fromWin);
+        // a running app (Telegram: the new process hands -sendpath to the running one) does not raise itself
+        const w = winRows.find(r => r.id === id);
+        if (w) activateLater.appId = id, activateLater.restart();
+        revealed = false;
+        gridOpen = false;
+    }
+
+    // a drag held over a dock icon: that app comes up on the right half, the dock stays for the rest of the drag.
+    // left: on the left half (an icon lifted out of the dock and let go over the left half)
+    function splitOpen(id, fromWin, left) {
+        shell.log("split open " + id + (left ? " left" : ""));
+        shell.splitNext(left === true);
+        open(id, fromWin);
+    }
+
+    property Timer activateLater: Timer {
+        property string appId: ""
+        interval: 400
+        onTriggered: {
+            const w = root.winRows.find(r => r.id === appId);
+            if (w) root.tasks.requestActivate(root.tasks.makeModelIndex(w.row));
+        }
+    }
+
     // a dock or grid tap: bring its newest window forward, or start it
     function open(id, fromWin) {
         const w = winRows.find(r => r.id === id);
@@ -149,20 +209,19 @@ QtObject {
         } else {
             apps.launch(id, fromWin);
         }
-        revealed = false;
+        if (!dragActive) revealed = false;
         gridOpen = false;
     }
 
     // ---------------- windows
     property Window statusWin: StatusBar { shellRoot: root }
-    // The performance line over a fullscreen app (a game): KWin raises the active fullscreen window above the Top
-    // layer, where the bar lives, so while the HUD is on the bar moves to the Overlay layer (where the overlay bar
-    // used to sit) and back when the HUD goes off or the app leaves fullscreen. HUD off: fullscreen stays fullscreen.
-    readonly property bool barOverlay: hud.on && fullscreenActive
-    onBarOverlayChanged: { shell.log("status bar: " + (barOverlay ? "overlay layer" : "top layer")); shell.setOverlay(statusWin, barOverlay) }
+    // Fullscreen performance HUD (2026-12-01, Option B): keep the opaque StatusBar on Top layer (under fullscreen
+    // games) and show a centered compact translucent HudPill on Overlay instead.
+    readonly property bool barOverlay: false
+    property Window hudPillWin: HudPill { showPill: root.ready && hud.on && root.fullscreenActive && !shell.ccOpen }
     property Window stripWin: Window {
-        visible: root.ready && !shell.ccOpen
-        width: Screen.width
+        visible: root.ready && (!shell.ccOpen || shell.stripPulling)
+        // no width: anchored left and right, KWin sets it (see Dock.qml)
         height: 8                       // KWin's own touch edge is 8 logical px too
         color: "transparent"
         flags: Qt.FramelessWindowHint
@@ -174,4 +233,5 @@ QtObject {
     property Window gridWin: AppGrid { shellRoot: root }
     property Window bannerWin: Banners { shellRoot: root }
     property Window backWin: Backdrop { shellRoot: root }
+    property Window trayMenuWin: TrayMenu { shellRoot: root }
 }

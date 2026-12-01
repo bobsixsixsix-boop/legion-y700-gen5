@@ -382,6 +382,8 @@ pub trait Out {
     fn unwatch_pid(&mut self, pid: i64);
     fn take_sleep_lock(&mut self);
     fn release_sleep_lock(&mut self);
+    /// hz into the kernel's /sys/module/msm/parameters/idle_refresh_cap (kernel y23, patch 1062; 0 = no cap)
+    fn cap(&mut self, hz: i64) -> Result<(), String>;
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -389,6 +391,7 @@ enum T {
     Modes,
     Retry,
     Enter(String),
+    Hint,
     Hold,
     Dpms,
     Kwin,
@@ -439,6 +442,9 @@ pub struct Ra<O: Out> {
     pub players: Vec<(String, St)>,
     /// (resourceClass, covers, pid)
     pub active: (String, bool, i64),
+    /// (resourceClass, pid) of the topmost window that covers the screen, not minimised, active or not (the KWin
+    /// script's coveringWindow, 11-21); ("", 0) when none does. Only redrawing() reads it
+    pub covering: (String, i64),
     pub last_touch: f64,
     pub locked: bool,
     /// the owner chose a mode while a video wanted another: no override until things change
@@ -465,6 +471,11 @@ pub struct Ra<O: Out> {
     dpms_src: Option<u64>,
     kwin_src: Option<u64>,
     kill_src: Option<u64>,
+    /// the cap the kernel has from us (hint()); -1: nothing written yet
+    cap: i64,
+    /// false once a write failed (a kernel before y23, or the knob not ours to write): said once, not tried again
+    cap_ok: bool,
+    hint_src: Option<u64>,
 }
 
 impl<O: Out> Ra<O> {
@@ -481,6 +492,7 @@ impl<O: Out> Ra<O> {
             requested: Vec::new(),
             players: Vec::new(),
             active: (String::new(), false, 0),
+            covering: (String::new(), 0),
             last_touch: 0.0,
             locked: false,
             manual: false,
@@ -500,6 +512,9 @@ impl<O: Out> Ra<O> {
             dpms_src: None,
             kwin_src: None,
             kill_src: None,
+            cap: -1,
+            cap_ok: true,
+            hint_src: None,
         }
     }
 
@@ -523,6 +538,7 @@ impl<O: Out> Ra<O> {
                     self.evaluate("retry after a failed switch");
                 }
                 T::Enter(why) => self.on_enter(&why),
+                T::Hint => self.on_hint(),
                 T::Hold => self.on_hold_end(),
                 T::Dpms => self.on_dpms_tick(),
                 T::Kwin => self.check_kwin(),
@@ -879,6 +895,9 @@ impl<O: Out> Ra<O> {
             return;
         }
         self.last_touch = now;
+        if self.cap > 0 {
+            self.hint(); // a cap that waits for the screen to be left alone (redraw_cap) goes now; a film's stays
+        }
         let base = self.cfg.base_hz;
         if !self.cur_is(base) || !self.expecting_in(base) || self.enter_src.is_some() {
             self.drop_to_base("touch");
@@ -908,6 +927,7 @@ impl<O: Out> Ra<O> {
     pub fn on_lock(&mut self, locked: bool) {
         self.locked = locked;
         if locked {
+            self.hint();
             self.drop_to_base("lock screen");
         } else {
             self.evaluate("unlocked");
@@ -936,6 +956,13 @@ impl<O: Out> Ra<O> {
         self.fg.log(now, cls, covers, pid); // after the decision, never in its way
     }
 
+    /// coveringWindow(s resourceClass, i pid) from the KWin script (the reply has gone out already). Not for the
+    /// foreground log nor the fullscreen film: those stay with the active window.
+    pub fn on_covering_window(&mut self, cls: &str, pid: i64) {
+        self.covering = (cls.to_string(), pid);
+        self.evaluate(&format!("covering window {} (pid {pid})", if cls.is_empty() { "-" } else { cls }));
+    }
+
     pub fn status(&mut self) -> String {
         let now = self.out.now();
         let opt = |n: Option<Num>| n.map_or(J::Null, Num::json);
@@ -956,6 +983,8 @@ impl<O: Out> Ra<O> {
             kv("shielded_touches", J::Int(self.shielded as i64)),
             kv("backoff", J::Bool(self.backoff_until > now)),
             kv("fg_log_errors", J::Int(self.fg.errors as i64)),
+            kv("hint_hz", if self.cap_ok && self.cap >= 0 { J::Int(self.cap) } else { J::Null }),
+            kv("covering", J::Arr(vec![J::Str(self.covering.0.clone()), J::Int(self.covering.1)])),
         ]))
     }
 
@@ -966,17 +995,156 @@ impl<O: Out> Ra<O> {
     }
 
     // ---------------------------------------------------------------- decision
-    pub fn video_target(&self) -> Option<Num> {
+    /// The video the decision is about: the active window covers the screen and its player plays fullscreen, no OSD up.
+    fn playing(&self) -> Option<&St> {
         let (covers, pid) = (self.active.1, self.active.2);
         if !covers || pid == 0 {
             return None;
         }
-        let st = self.players.iter().map(|p| &p.1).find(|s| s.pid == pid)?;
-        if !(st.playing && st.fullscreen && !st.osd) {
-            return None;
-        }
+        self.players.iter().map(|p| &p.1).find(|s| s.pid == pid).filter(|s| s.playing && s.fullscreen && !s.osd)
+    }
+
+    pub fn video_target(&self) -> Option<Num> {
+        let st = self.playing()?;
         let hz = pick_hz(st.fps, &self.cfg, self.cfg.base_hz);
         Some(if st.danmaku && hz < self.cfg.danmaku_min_hz { self.cfg.danmaku_min_hz } else { hz })
+    }
+
+    // ---------------------------------------------------------------- the hint to the kernel (y23)
+    // Kernel y23's idle refresh (policy 3, patch 1062; README "内核 y23") picks the refresh by itself: the mode while
+    // touched, the mode while the picture is fast, 60 while it moves, 30 while it is still. It counts commits, and a
+    // player that redraws every refresh whatever its film (wiliwili does) looks fast to it. So this daemon says what
+    // the film needs, as a cap on the untouched rate: the config's map (30 or 60), 60 for film it does not list (24,
+    // 25, 48, 50 fps: the kernel has no rate that fits them better, README "有意不做"), 120 for 61-121 fps; above that,
+    // for a rate the player cannot tell, and whenever no fullscreen video plays, 0 = the kernel measures (but for
+    // redraw_cap(): the rest of such a player's window).
+    // `enabled` is about switching KWin's mode (off since y22) and has no say here: the cap needs no modeset, and a
+    // kernel without the knob refuses the first write, which ends it.
+    pub fn hint_for_video(&self, st: &St) -> i64 {
+        let with_danmaku = |h: i64| {
+            if h == 0 {
+                0
+            } else if st.danmaku {
+                h.max(self.cfg.danmaku_min_hz.int())
+            } else {
+                h
+            }
+        };
+        if !(st.fps > 0.0) {
+            return with_danmaku(self.cfg.unknown_fps_hz.int());
+        }
+        for [lo, hi, hz] in &self.cfg.map {
+            if lo.f() <= st.fps && st.fps <= hi.f() {
+                return with_danmaku(hz.int());
+            }
+        }
+        if st.fps > 121.0 {
+            return 0;
+        }
+        // Unlisted video rates (24/25/48/50/60..120 fps): stay at 120 Hz (exact multiple of 24/30/60/120,
+        // zero 3:2 pulldown and zero VFP-stretch stutter).
+        with_danmaku(120)
+    }
+
+    pub fn hint_target(&self) -> i64 {
+        if self.locked {
+            return 0;
+        }
+        let Some(st) = self.playing() else { return self.redraw_cap() };
+        self.hint_for_video(st)
+    }
+
+    /// The pid of a window on screen that covers it and belongs to a player that draws its whole window every refresh,
+    /// film or no film (wiliwili: borealis has no "nothing changed, nothing drawn"; app_id cn.xfangfang.wiliwili): the
+    /// active window, or (11-21) the topmost covering one. That one is on screen when the active window is a small one
+    /// of another app or none: wiliwili restored at login is not active, and the screen ran at the mode for it.
+    fn redrawing(&self) -> Option<i64> {
+        if self.active.1 && self.active.0.ends_with("wiliwili") {
+            Some(self.active.2)
+        } else if self.covering.0.ends_with("wiliwili") {
+            Some(self.covering.1)
+        } else {
+            None
+        }
+    }
+
+    fn redraws(&self) -> bool {
+        self.redrawing().is_some()
+    }
+
+    /// Outside a fullscreen film (lists, the page around a small player, the OSD, a pause) such a window looks like a
+    /// fast picture to the kernel for as long as it is in front: the mode for nothing (y22 gave it 60). So 60 once
+    /// nobody has touched for touch_hold_s; a touch lifts that at once (on_touch) and a fling runs at the mode.
+    /// While actively playing a video (even maximized / non-fullscreen), honour hint_for_video(s) instead of forcing
+    /// 60 Hz so 24/25/60 fps videos do not judder or twitch.
+    fn redraw_cap(&self) -> i64 {
+        let Some(pid) = self.redrawing() else { return 0 };
+        if self.out.now() - self.last_touch < self.cfg.touch_hold_s.f() {
+            return 0;
+        }
+        match self.players.iter().map(|p| &p.1).find(|s| s.pid == pid) {
+            Some(s) if s.playing => {
+                let h = self.hint_for_video(s);
+                if h == 0 { 0 } else { h.max(60) }
+            }
+            _ => 60,
+        }
+    }
+
+    /// Up (no cap is the top) at once; down after enter_delay_s, as the old switch was: an OSD that just went, or a
+    /// seek, keeps the rate it has for that long.
+    fn hint(&mut self) {
+        if self.cap < 0 {
+            self.write_cap(0); // is the knob there, and ours to write? (also clears what a killed daemon left)
+        }
+        if !self.cap_ok {
+            return;
+        }
+        let rank = |c: i64| if c == 0 { i64::MAX } else { c };
+        let want = self.hint_target();
+        if rank(want) >= rank(self.cap) {
+            if let Some(id) = self.hint_src.take() {
+                self.timers.remove(id);
+            }
+            if want != self.cap {
+                self.write_cap(want);
+            }
+        } else if self.hint_src.is_none() {
+            let ms = (self.cfg.enter_delay_s.f() * 1000.0) as i64;
+            self.hint_src = Some(self.after_ms(ms, T::Hint));
+        }
+    }
+
+    fn on_hint(&mut self) {
+        self.hint_src = None;
+        let want = self.hint_target();
+        if want != self.cap {
+            self.write_cap(want);
+        }
+    }
+
+    fn write_cap(&mut self, hz: i64) {
+        if !self.cap_ok {
+            return;
+        }
+        match self.out.cap(hz) {
+            Ok(()) => {
+                if self.cap >= 0 {
+                    match self.playing() {
+                        Some(st) if hz != 0 => say(&format!("video hint {hz} Hz (pid {} plays {} fps)", st.pid, st.fps)),
+                        None if hz != 0 => {
+                            say(&format!("video hint {hz} Hz (pid {} draws every refresh, left alone)", self.redrawing().unwrap_or(self.active.2)))
+                        }
+                        _ => say(&format!("video hint {hz} Hz")),
+                    }
+                }
+                self.cap = hz;
+            }
+            Err(e) => {
+                self.cap_ok = false;
+                say(&format!("no video hint to the kernel: {e}"));
+            }
+        }
     }
 
     /// (hz, recheck): recheck = touched recently, look again when the hold is over.
@@ -1007,7 +1175,10 @@ impl<O: Out> Ra<O> {
     }
 
     pub fn evaluate(&mut self, why: &str) {
-        let on = self.video_target().is_some();
+        self.hint();
+        // touch matters to the switch, and to redraw_cap's "left alone"; otherwise (the switch off since y22) the kernel
+        // reads touch itself and there is nothing to wake up for
+        let on = self.cfg.enabled && self.video_target().is_some() || self.cap_ok && !self.locked && self.redraws();
         self.out.touch(on);
         let (hz, recheck) = self.want();
         if recheck {
@@ -1041,6 +1212,9 @@ impl<O: Out> Ra<O> {
         self.fg.mark(now, "STOP"); // never fails: the restore below always runs
         if self.switching.take().is_some() {
             self.out.stop_switch(); // an in-flight switch must not land after ours
+        }
+        if self.cap > 0 {
+            let _ = self.out.cap(0); // ExecStopPost --restore clears it again, also after a crash
         }
         let (kwin, base) = (self.out.kwin_hz(), self.cfg.base_hz);
         restore(kwin, base, "exit", |m| self.out.restore_mode(m));
@@ -1083,6 +1257,9 @@ mod tests {
         restored: Vec<String>,
         saved: Vec<Num>,
         sleep_lock: bool,
+        /// (when, hz) of every write to the kernel's cap; no_knob: the write fails as on a kernel before y23
+        caps: Vec<(f64, i64)>,
+        no_knob: bool,
     }
 
     impl Out for Fake {
@@ -1154,16 +1331,38 @@ mod tests {
         fn release_sleep_lock(&mut self) {
             self.sleep_lock = false;
         }
+        fn cap(&mut self, hz: i64) -> Result<(), String> {
+            if self.no_knob {
+                return Err("[Errno 2] No such file or directory: '/sys/module/msm/parameters/idle_refresh_cap'".into());
+            }
+            self.caps.push((self.t, hz));
+            Ok(())
+        }
     }
 
-    /// The daemon as its start leaves it, minus D-Bus / files / evdev (test-retry-offline.py's daemon()).
+    /// The daemon as its start leaves it, minus D-Bus / files / evdev (test-retry-offline.py's daemon()), on a kernel
+    /// before y23 that has already refused the hint (hinting() is the one with the knob).
     fn daemon() -> Ra<Fake> {
         let fake = Fake { t: 1000.0, hz: 120, screen: true, kd: (true, 0.2), sleep_lock: true, ..Fake::default() };
         let mut a = Ra::new(fake, Cfg::default(), Fg::at(PathBuf::from("/nonexistent/y700-battery"), "/proc", "/sys/fs/cgroup"));
         a.modes = [30, 60, 90, 120, 164].map(|h| (h, mode_name(Num::I(h)))).into();
         a.cur_hz = Some(120);
         a.dpms = true;
+        a.cap_ok = false;
         a
+    }
+
+    /// The tablet since y23: KWin stays at 164, the switch is off in the config, the kernel takes the hint.
+    fn hinting() -> Ra<Fake> {
+        let mut a = daemon();
+        (a.cfg.enabled, a.cfg.base_hz, a.out.hz, a.cur_hz, a.cap_ok) = (false, Num::I(164), 164, Some(164), true);
+        a.evaluate("start");
+        a
+    }
+
+    /// every cap written so far
+    fn caps(a: &Ra<Fake>) -> Vec<i64> {
+        a.out.caps.iter().map(|c| c.1).collect()
     }
 
     /// Runs the virtual clock for secs: timers and the fake kscreen-doctor's end, in time order.
@@ -1434,6 +1633,229 @@ mod tests {
         assert_eq!(a.out.files.keys().collect::<Vec<_>>(), ["odd"]);
     }
 
+    // ---------------------------------------------------------------- the hint to the kernel (y23)
+    #[test]
+    fn hint_table() {
+        let mut a = hinting();
+        a.active = ("mpv".into(), true, 4242);
+        for (fps, want) in [(29.97, 30), (30.0, 30), (59.94, 60), (60.0, 60), (23.976, 120), (24.0, 120), (25.0, 120), (50.0, 120), (48.0, 120),
+            (0.0, 0), (f64::NAN, 0), (15.0, 30), (20.0, 60), (10.0, 30), (37.5, 120), (61.5, 120), (90.0, 120), (119.88, 120), (120.0, 120),
+            (121.5, 0), (144.0, 0), (164.0, 0)]
+        {
+            a.players = vec![("mpv-4242".into(), St { pid: 4242, playing: true, fullscreen: true, osd: false, danmaku: false, fps })];
+            assert_eq!(a.hint_target(), want, "{fps} fps");
+            a.players[0].1.danmaku = true; // never below danmaku_min_hz; "the kernel measures" stays
+            assert_eq!(a.hint_target(), if want == 30 { 60 } else { want }, "{fps} fps with danmaku");
+        }
+        // explicit hz=0 in map must mean "no cap (0)", not fall through to the unmatched-rate default
+        a.cfg.map.insert(0, [Num::F(29.0), Num::F(31.0), Num::I(0)]);
+        a.players = vec![("mpv-4242".into(), St { pid: 4242, playing: true, fullscreen: true, osd: false, danmaku: true, fps: 30.0 })];
+        assert_eq!(a.hint_target(), 0, "explicit hz=0 map entry");
+        a.cfg = Cfg::default();
+        // nothing to say: paused, windowed, the OSD up, another window in front, a window that does not cover, locked
+        let st = |playing, fullscreen, osd| St { pid: 4242, playing, fullscreen, osd, danmaku: false, fps: 60.0 };
+        for (s, active, locked) in [(st(false, true, false), (true, 4242), false), (st(true, false, false), (true, 4242), false),
+            (st(true, true, true), (true, 4242), false), (st(true, true, false), (true, 77), false), (st(true, true, false), (false, 4242), false),
+            (st(true, true, false), (true, 0), false), (st(true, true, false), (true, 4242), true)]
+        {
+            a.players = vec![("mpv-4242".into(), s.clone())];
+            (a.active, a.locked) = (("x".into(), active.0, active.1), locked);
+            assert_eq!(a.hint_target(), 0, "{s:?} {active:?} locked {locked}");
+        }
+    }
+
+    #[test]
+    fn hint_session() {
+        let before = logged_count();
+        let mut a = hinting();
+        assert_eq!(caps(&a), [0]); // the start: is the knob there? (and what a killed daemon left is cleared)
+        video(&mut a, 59.94);
+        run(&mut a, 1.4);
+        assert_eq!(caps(&a), [0]); // down waits enter_delay_s
+        run(&mut a, 0.2);
+        assert_eq!((caps(&a), a.out.caps[1].0), (vec![0, 60], 1001.5));
+        assert_eq!((a.out.touch, a.out.started.len(), a.out.hz), (false, 0, 164)); // no evdev, no kscreen-doctor: the kernel's job
+        assert!(a.status().ends_with("\"hint_hz\": 60, \"covering\": [\"\", 0]}"));
+        mpv(&mut a, false, true, 59.94); // paused: the kernel measures again, at once
+        assert_eq!(caps(&a), [0, 60, 0]);
+        mpv(&mut a, true, true, 59.94);
+        run(&mut a, 1.0);
+        mpv(&mut a, false, true, 59.94); // paused again before the delay was over: nothing was written, nothing is
+        run(&mut a, 3.0);
+        assert_eq!(caps(&a), [0, 60, 0]);
+        mpv(&mut a, true, true, 59.94);
+        run(&mut a, 1.6);
+        assert_eq!(caps(&a), [0, 60, 0, 60]);
+        mpv(&mut a, true, true, 120.0); // the next film is faster: up at once
+        assert_eq!(caps(&a)[4..], [120]);
+        mpv(&mut a, true, true, 30.0); // slower: after the delay, and only as far as the film then playing needs
+        run(&mut a, 1.0);
+        mpv(&mut a, true, true, 60.0);
+        run(&mut a, 0.6);
+        assert_eq!(caps(&a)[5..], [60]);
+        mpv(&mut a, true, true, 30.0);
+        run(&mut a, 1.6);
+        assert_eq!(caps(&a)[6..], [30]);
+        a.out.files.insert("mpv-4242".into(), "pid=4242\nplaying=1\nfullscreen=1\nosd=0\ndanmaku=1\nfps=30.000\n".into());
+        a.on_statedir("mpv-4242", false); // danmaku on: 60 at once
+        assert_eq!(caps(&a)[7..], [60]);
+        a.out.files.insert("mpv-4242".into(), "pid=4242\nplaying=1\nfullscreen=1\nosd=1\ndanmaku=1\nfps=30.000\n".into());
+        a.on_statedir("mpv-4242", false); // the OSD up: the kernel measures (the player's own redraws make it fast)
+        assert_eq!(caps(&a)[8..], [0]);
+        mpv(&mut a, true, true, 144.0); // faster than the cap can say: left to the kernel
+        run(&mut a, 3.0);
+        assert_eq!(caps(&a).len(), 9);
+        mpv(&mut a, true, true, 60.0);
+        run(&mut a, 1.6);
+        assert_eq!(caps(&a)[9..], [60]);
+        a.on_lock(true);
+        assert_eq!(caps(&a)[10..], [0]);
+        a.on_lock(false);
+        run(&mut a, 1.6);
+        assert_eq!(caps(&a)[11..], [60]);
+        a.active = ("konsole".into(), true, 77); // another window in front
+        a.evaluate("active window");
+        assert_eq!(caps(&a)[12..], [0]);
+        a.active = ("mpv".into(), true, 4242);
+        a.evaluate("active window");
+        run(&mut a, 1.6);
+        assert_eq!(caps(&a)[13..], [60]);
+        a.out.alive.clear();
+        a.on_player_exit(4242); // it quit
+        assert_eq!(caps(&a)[14..], [0]);
+        video(&mut a, 60.0);
+        run(&mut a, 1.6);
+        let logs = logged_since(before);
+        a.stop(); // SIGTERM with a cap set: cleared
+        assert_eq!(caps(&a)[15..], [60, 0]);
+        assert_eq!(logs[..3], ["video hint 60 Hz (pid 4242 plays 59.94 fps)", "video hint 0 Hz", "video hint 60 Hz (pid 4242 plays 59.94 fps)"]);
+        assert_eq!(logs[3], "video hint 120 Hz (pid 4242 plays 120 fps)");
+        assert!(logs.iter().all(|l| l.starts_with("video hint ") || l == "player 4242 exited"), "{logs:?}");
+        assert_eq!(logs.iter().filter(|l| l.starts_with("video hint ")).count(), 15);
+    }
+
+    #[test]
+    fn hint_redraw() {
+        // wiliwili in front draws every refresh: 60 once left alone, no cap from a touch until touch_hold_s after the last
+        let before = logged_count();
+        let mut a = hinting();
+        let front = |a: &mut Ra<Fake>, cls: &str, covers: bool| {
+            a.active = (cls.into(), covers, 555);
+            a.evaluate("active window");
+        };
+        let wili = |a: &mut Ra<Fake>, text: String| {
+            a.out.files.insert("wiliwili".into(), text);
+            a.on_statedir("wiliwili", false);
+        };
+        a.out.alive.push(555);
+        front(&mut a, "cn.xfangfang.wiliwili", true); // no state file yet (no film opened): the class is enough
+        assert_eq!((caps(&a), a.out.touch), (vec![0], true));
+        run(&mut a, 1.6);
+        assert_eq!((caps(&a), a.out.caps[1].0), (vec![0, 60], 1001.5)); // the last touch was long ago: after the delay down
+        a.on_touch();
+        assert_eq!(caps(&a), [0, 60, 0]); // at once
+        run(&mut a, 1.0);
+        a.on_touch(); // still at it
+        run(&mut a, 3.0);
+        assert_eq!(caps(&a).len(), 3); // 3.0 s after the last touch: the hold ends in a moment, then the delay down
+        run(&mut a, 1.0);
+        a.on_touch(); // a touch inside that delay (at 1006.6): nothing was written, nothing is
+        run(&mut a, 1.0);
+        assert_eq!(caps(&a).len(), 3);
+        run(&mut a, 3.7);
+        assert_eq!(caps(&a)[3..], [60]);
+        assert!((a.out.caps[3].0 - 1011.15).abs() < 0.01, "{}", a.out.caps[3].0); // 1006.6 + 3.05 (the hold) + 1.5
+        // its film: fullscreen as any player's; in a small player or behind the OSD 60 unless the film needs more
+        wili(&mut a, state(555, true, true, 59.94));
+        assert_eq!(caps(&a).len(), 4); // 60 already
+        wili(&mut a, state(555, true, true, 120.0));
+        assert_eq!(caps(&a)[4..], [120]);
+        a.on_touch(); // the touch that brings the OSD up: the film's cap stays...
+        assert_eq!(caps(&a).len(), 5);
+        wili(&mut a, "pid=555\nplaying=1\nfullscreen=1\nosd=1\ndanmaku=0\nfps=120.000\n".into()); // ...the OSD lifts it
+        assert_eq!(caps(&a)[5..], [0]);
+        wili(&mut a, "pid=555\nplaying=0\nfullscreen=1\nosd=1\ndanmaku=0\nfps=120.000\n".into()); // paused there
+        run(&mut a, 4.7);
+        assert_eq!(caps(&a)[6..], [60]);
+        for (playing, fullscreen, fps, want) in [(true, false, 120.0, 120), (true, false, 0.0, 0), (true, true, 0.0, 0), (true, false, 61.5, 120),
+            (true, false, 24.0, 120), (true, false, 60.0, 60), (true, false, 29.97, 60), (false, false, 0.0, 60), (false, true, 144.0, 60), (true, true, 30.0, 30)]
+        {
+            a.players = vec![("wiliwili".into(), St { pid: 555, playing, fullscreen, osd: false, danmaku: false, fps })];
+            assert_eq!(a.hint_target(), want, "playing {playing} fullscreen {fullscreen} {fps} fps");
+        }
+        a.players[0].1 = St { pid: 555, playing: false, fullscreen: false, osd: false, danmaku: false, fps: 0.0 };
+        // not for a window that does not cover (what shows beside it may be fast), another app, the lock screen
+        for (cls, covers, locked, want, touch) in [("cn.xfangfang.wiliwili", false, false, 0, false), ("org.kde.konsole", true, false, 0, false),
+            ("cn.xfangfang.wiliwili", true, true, 0, false), ("wiliwili", true, false, 60, true)]
+        {
+            a.locked = locked;
+            front(&mut a, cls, covers);
+            assert_eq!((a.hint_target(), a.out.touch), (want, touch), "{cls} covers {covers} locked {locked}");
+        }
+        assert_eq!(caps(&a)[7..], [0]); // the first of those: up at once
+        let logs = logged_since(before);
+        assert_eq!(logs[..4], ["video hint 60 Hz (pid 555 draws every refresh, left alone)", "video hint 0 Hz",
+            "video hint 60 Hz (pid 555 draws every refresh, left alone)", "video hint 120 Hz (pid 555 plays 120 fps)"]);
+        // 11-21: on screen without being the active window (restored at login, or under a small window of another app):
+        // the KWin script's topmost covering window counts the same, its player looked up by its own pid
+        let both = |a: &mut Ra<Fake>, act: (&str, bool), cov: &str| {
+            a.active = (act.0.into(), act.1, 777);
+            a.on_covering_window(cov, if cov.is_empty() { 0 } else { 555 });
+        };
+        let n = caps(&a).len();
+        for (act, cov, want, touch) in [(("org.kde.konsole", false), "cn.xfangfang.wiliwili", 60, true), (("", false), "cn.xfangfang.wiliwili", 60, true),
+            (("org.kde.konsole", true), "org.kde.konsole", 0, false), (("org.kde.konsole", false), "org.kde.dolphin", 0, false),
+            (("org.kde.konsole", false), "", 0, false)]
+        {
+            both(&mut a, act, cov);
+            assert_eq!((a.hint_target(), a.out.touch), (want, touch), "{act:?} over {cov:?}");
+        }
+        a.players[0].1 = St { pid: 555, playing: true, fullscreen: false, osd: false, danmaku: false, fps: 120.0 };
+        both(&mut a, ("org.kde.konsole", false), "cn.xfangfang.wiliwili");
+        assert_eq!(a.hint_target(), 120); // its own film needs 120 (looked up by 777 it would be 60)
+        a.players[0].1.playing = false;
+        both(&mut a, ("org.kde.konsole", false), "cn.xfangfang.wiliwili");
+        assert_eq!(caps(&a).len(), n); // nothing written before the delay
+        run(&mut a, 1.6);
+        assert_eq!(caps(&a)[n..], [60]);
+        assert_eq!(logged_since(before).last().unwrap(), "video hint 60 Hz (pid 555 draws every refresh, left alone)");
+        assert!(a.status().ends_with("\"covering\": [\"cn.xfangfang.wiliwili\", 555]}"), "{}", a.status());
+        // a kernel without the knob: no touch watched for this
+        let mut a = daemon();
+        (a.cfg.enabled, a.cap_ok, a.out.no_knob) = (false, true, true);
+        a.evaluate("start");
+        front(&mut a, "cn.xfangfang.wiliwili", true);
+        a.on_touch();
+        run(&mut a, 6.0);
+        assert_eq!((caps(&a).len(), a.out.touch), (0, false));
+    }
+
+    #[test]
+    fn hint_without_the_knob_and_with_the_switch() {
+        // a kernel before y23 (or the knob not ours to write): said once, never tried again, everything else as before
+        let before = logged_count();
+        let mut a = daemon();
+        (a.cap_ok, a.out.no_knob) = (true, true);
+        a.evaluate("start");
+        video(&mut a, 30.0);
+        run(&mut a, 2.0);
+        a.out.no_knob = false;
+        mpv(&mut a, false, true, 30.0);
+        run(&mut a, 1.0);
+        assert_eq!((caps(&a).len(), a.out.hz), (0, 120));
+        assert!(a.status().ends_with("\"hint_hz\": null, \"covering\": [\"\", 0]}"));
+        assert_eq!(logged_since(before), ["no video hint to the kernel: [Errno 2] No such file or directory: '/sys/module/msm/parameters/idle_refresh_cap'",
+            "120 -> 30 Hz (player state: fullscreen video for pid 4242)", "30 -> 120 Hz (player state)"]);
+        // the switch on as well (enabled, the default): both act, each on its own
+        let mut a = daemon();
+        a.cap_ok = true;
+        video(&mut a, 30.0);
+        run(&mut a, 2.0);
+        assert_eq!((caps(&a), a.out.hz, a.out.touch), (vec![0, 30], 30, true));
+        a.stop();
+        assert_eq!((caps(&a), a.out.restored.clone()), (vec![0, 30, 0], vec!["1904x3040@120".to_string()]));
+    }
+
     #[test]
     fn screen_off_guard() {
         for events in [false, true] {
@@ -1658,7 +2080,7 @@ mod tests {
         a.out.t = 24547.2;
         assert_eq!(a.status(), "{\"base_hz\": 120, \"cur_hz\": 120, \"expected_hz\": null, \"video_target\": null, \"active\": [\"\", false, 0], \
             \"players\": {}, \"manual\": false, \"locked\": false, \"touch_age_s\": 24547.2, \"touch_attached\": false, \"shielded_touches\": 0, \
-            \"backoff\": false, \"fg_log_errors\": 4}");
+            \"backoff\": false, \"fg_log_errors\": 4, \"hint_hz\": null, \"covering\": [\"\", 0]}");
         assert!(t.names().is_empty()); // a status call writes nothing
         a.out.t = 1000.0;
         a.last_touch = 0.0;

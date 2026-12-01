@@ -70,6 +70,20 @@ private:
 
 class QWindow;
 
+// The region as KWin's blur can take it (11-13). The effect clips a window's region to the window and makes its
+// off-screen textures from the bounding box of what is left: one full size, then one per pass at half the size
+// before, down to 1/16 at our BlurStrength 12 (KWin 6.6.6 blur.cpp). When under 16 device px of the box are left the
+// last texture is 0 px high: glTexStorage2D GL_INVALID_VALUE, "kwin_effect_blur: Failed to create an offscreen
+// framebuffer", that frame painted without blur and three lines in the journal. Anything that slides over its
+// window's edge hands over such a sliver for a frame or two: the curtain's first frames of a pull and last of a
+// close, a banner coming in, and above all the dock, which leaves and comes back with every app (measured: the
+// curtain 4 lines per pull and close, the dock 7 in three rounds of a full-screen window opening and closing).
+// Here such a region becomes the empty one, which the hand-over turns into an unset: no blur for those frames - a
+// few px of tint over a sharp background - and no failed allocation. 18 device px, not 16: the curtain at 9.5
+// logical px (18 at 1.9x) was tried and is clean. A region wholly outside the window stays as it is: KWin clips it
+// away and does nothing (the curtain and the dock park theirs there while away). GUI thread (reads the window).
+QRegion blurFit(const QRegion &region, const QWindow *win);
+
 // One window's blur region, handed over the way Backend does it for the curtain (the comment on
 // Backend::eventFilter): remembered here, given to KWin through WlBlur at the window's next sync (a QQuickWindow's
 // beforeSynchronizing, on the render thread, ahead of that frame's commit; any other window: its next UpdateRequest
@@ -80,7 +94,7 @@ class WlBlurWindow : public QObject
     Q_OBJECT
 public:
     explicit WlBlurWindow(QWindow *win);           // owned by the window
-    void setRegion(const QRegion &region);         // surface (logical) coordinates; empty = nothing blurred
+    void setRegion(const QRegion &region);         // surface (logical) coordinates; empty = nothing blurred; through blurFit
 
 protected:
     bool eventFilter(QObject *o, QEvent *e) override;

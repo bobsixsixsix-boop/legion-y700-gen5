@@ -38,8 +38,13 @@ FocusScope {
         || !(KWinComponents.Workspace.screens || []).some(o => /^DSI/.test(o.name))
     readonly property bool passive: !edgeOwner && state.gestureInProgress
 
-    // Plasma's "animation speed: instant" (Kirigami follows it): springs jump, nothing slides
-    readonly property bool reduced: Kirigami.Units.longDuration < 1
+    // Plasma's animation speed (Kirigami follows it: longDuration is 200 ms at 1x). Every duration below is times
+    // `speed`, and the springs' own clock runs 1 / speed as fast (stack.js, step()): 11-13, the owner's pick from
+    // linux/design/motion-compare-20261113.html. Not the clock and the 3 s countdowns, which are time, not motion.
+    // "Instant" is a longDuration of 0 or 1 ms, depending on the Kirigami units plugin (1 from org.kde.breeze,
+    // measured in the control centre 11-13; `< 1` here before that): springs jump, nothing slides
+    readonly property real speed: Kirigami.Units.longDuration / 200
+    readonly property bool reduced: Kirigami.Units.longDuration <= 1
 
     // ---- geometry (fixed while open; the view is rebuilt on every open) ----
     property rect workArea: Qt.rect(0, 0, width, height)   // relative to this view
@@ -123,7 +128,11 @@ FocusScope {
         StackCard {}
     }
 
-    Component.onCompleted: initialSetup()
+    Component.onCompleted: {
+        // one line per view when the speed is not 1x (the bed reads it: tests/ts-scenarios/speed.sh)
+        if (speed !== 1) console.info("y700-taskswitcher: animation speed " + speed + (reduced ? " (instant)" : ""));
+        initialSetup();
+    }
 
     function initialSetup(): void {
         const scr = targetScreen;
@@ -213,6 +222,7 @@ FocusScope {
             zoomK: geo.k,
             dpr: targetScreen.devicePixelRatio || 1,
             reduced: root.reduced,
+            speed: root.speed,
             menuable: root.splitOk && !Stack.guarded(w.resourceClass, w.desktopFileName),
         });
         return {
@@ -323,8 +333,9 @@ FocusScope {
     function disarmAll(): void {      // a confirmation (or the ▾ menu) never outlives the card screen it was given on
         clearArmed = false;
         clearTimer.stop();
+        clearCountdown.stop();
         closeMenu();
-        cards.concat(flying).forEach(c => { if (c.item) c.item.disarm(); });
+        cards.concat(flying).forEach(c => { if (c.item) { c.item.disarm(); c.item.dragWarn = false; } });
     }
     function openCard(c, vs): void {  // tap, quick switch, or "close the cards = back to where I was"
         disarmAll();
@@ -347,6 +358,7 @@ FocusScope {
             return;
         }
         if (originCard && cards.indexOf(originCard) >= 0) openCard(originCard);   // keeps the scroll's coast
+        else if (state.wasInActiveTask && targetScreen !== KWinComponents.Workspace.activeScreen) return;
         else leaveToDesk();
     }
     function leaveToDesk(): void {
@@ -356,10 +368,11 @@ FocusScope {
         spr.z.to(Math.min(spr.z.v, 0), ...Stack.K.leave);
         kick();
     }
-    function goHomeFromApp(): void {   // fast flick up from an app
+    function goHomeFromApp(vy): void {   // fast flick up from an app: carry upward momentum while fading out
         disarmAll(); mode = "homing";
         spr.h.to(1, ...Stack.K.home);
         spr.b.to(0, ...Stack.K.home);
+        spr.lift.to(spr.lift.v - 140, ...Stack.K.home, Math.min((vy || 0) * 1000 * .45, -400));
         kick();
     }
     function settle(): void {          // after the springs, every frame: finish transitions
@@ -442,9 +455,10 @@ FocusScope {
         if (cards.length) spr.s.to(restS(idxAt(spr.s.t)), ...Stack.K.scroll);
         if (c === originCard) originCard = null;
         if (c === focusCard) focusCard = null;
+        if (c === menuCard) closeMenu();
         if (c === openTarget) { openTarget = null; leaveToDesk(); }
-        if (c.item) c.item.disarm();
-        if (callClose) requestClose(c);
+        if (c.item) { c.item.disarm(); c.item.dragWarn = false; }
+        if (callClose) { hapticCall.call(); requestClose(c); }
         if (!cards.length) emptyTimer.restart();   // vivo: 「无近期应用」, then out
         kick();
     }
@@ -545,9 +559,12 @@ FocusScope {
         if (!clearArmed) {
             clearArmed = true;
             clearTimer.restart();
+            clearCountdown.restart();
+            hapticCall.call();
             return;
         }
-        clearArmed = false; clearTimer.stop();
+        clearArmed = false; clearTimer.stop(); clearCountdown.stop();
+        hapticCall.call();
         const keep = cards.filter(c => c.guarded), victims = cards.filter(c => !c.guarded);
         if (!victims.length) {
             toast("游戏卡片留着：要关就在卡片上划两次");
@@ -581,7 +598,7 @@ FocusScope {
     Timer {
         id: clearTimer
         interval: 3000
-        onTriggered: root.clearArmed = false
+        onTriggered: { root.clearArmed = false; clearCountdown.stop(); }
     }
     function toast(msg): void {
         toastText = msg;
@@ -600,6 +617,7 @@ FocusScope {
             ticker.stop();
             return;
         }
+        if (gesture) Stack.restFrame(gesture, Date.now());   // this thread is awake: the finger's rest counts
         const now = clock;
         let dt = lastClock < 0 || now <= lastClock ? 1 / 60 : (now - lastClock) / 1000;
         lastClock = now;
@@ -608,7 +626,7 @@ FocusScope {
         const list = [spr.s, spr.z, spr.e, spr.b, spr.h, spr.lift, spr.anc, spr.pj];
         const all = cards.concat(flying.filter(c => !c.parked));
         for (const c of all) list.push(c.slot, c.ty, c.press);
-        for (const sp of list) sp.step(dt, reduced);
+        for (const sp of list) sp.step(dt, reduced, speed);
         let moving = false;
         for (const c of flying) {
             if (c.parked) continue;
@@ -620,8 +638,10 @@ FocusScope {
         render();
         // a finger that moves keeps the clock going. Stopped and restarted by every touch event, it drew every
         // other one a frame late and the next one over it: a held drag looked like half the frame rate with
-        // double steps (10-21, 「滑动不松手就很卡」). A finger resting 250 ms lets it stop; its next motion kicks
-        const moved = gesture && Date.now() - gesture.last.t < 250;
+        // double steps (10-21, 「滑动不松手就很卡」). A finger resting 250 ms lets it stop; its next motion kicks.
+        // Rest as this thread saw it (Stack.rested, 11-13): an edge swipe's first position carries the swipe's own
+        // time (edgeMove), which may be older than that by the time the view stands
+        const moved = gesture && Stack.rested(gesture, Date.now()) < 250;
         if (!moving && !moved && list.every(sp => sp.held || sp.rest)) ticker.stop();
     }
     // off screen: hidden, kept until its window is really gone (or comes back, see closeCheck)
@@ -643,25 +663,30 @@ FocusScope {
         const hs = 1 - .22 * hv;
         layerScale = L * hs;
         layerX = workArea.x + tx * hs + g.W * (1 - hs) / 2;
-        layerY = workArea.y + ty * hs + g.H * (1 - hs) * .62 + spr.lift.v;
+        layerY = workArea.y + ty * hs + g.H * (1 - hs) * .18 + spr.lift.v;
         stackOpacity = 1 - hv;
 
+        const closeDist = g.top + g.ch * (1 + Stack.lin(Stack.T.scale, -1)) / 2 + 3;
         for (const c of cards.concat(flying)) {
             if (c.parked || !c.item) continue;
             const it = c.item;
             const d = c.slot.v - sEff, dp = c.slot.v - pEff;
             let x = Stack.xAt(g, d);
             if (d < 0) x = spr.anc.v + (x - spr.anc.v) * (1 + .35 * zc);   // newer cards pushed off to the right while zoomed
-            const sc = Stack.lin(Stack.T.scale, dp) * c.press.v;
+            const sc = Stack.lin(Stack.T.scale, dp);
+            const draggingMe = gesture && gesture.kind === "swipe" && gesture.card === c;
+            const closeProg = draggingMe && (!c.guarded || it.armed) ? -c.ty.v / closeDist : 0;
             const isFocus = c === anchorCard || (mode !== "recents" && zc > .02 && Math.abs(d) < .5);
             const hide = inApp && c !== focusCard;
             let alpha = Stack.lin(Stack.T.alpha, dp);
             if (spr.e.v < 1) alpha *= Stack.clamp(spr.e.v * 1.4);
+            if (closeProg > .5) alpha *= Math.max(0.55, 1 - (closeProg - .5) * 0.6);
             const y = g.top + c.ty.v;
             it.px = x;
             it.py = y;
             it.ps = sc;
-            it.palpha = alpha;               // a card swiped or flying off only moves, it doesn't fade (vivo)
+            it.ppress = c.press.v * (closeProg > .5 ? 0.985 : 1);
+            it.palpha = alpha;
             // screen rect for hit testing (picture + header); off-screen cards are not drawn at all, so their
             // live thumbnails and masks cost nothing (the shadow reaches ~54 px past the picture)
             const Ls = layerScale, top = y + g.ch * (1 - sc) / 2;
@@ -682,11 +707,10 @@ FocusScope {
                 t: layerY + (top - Stack.HEAD * sc) * Ls, b: layerY + (top + g.ch * sc) * Ls,
                 z: c.zk, hidden: !it.shown,
             };
-            // the header (icon, name, ▾: card-local x 9..9 + headW, y -40..-10), 6 px more each way: a tap there opens
-            // its menu instead of the app; only while the header is plainly there
+            // the header (icon, name, ▾: card-local x 9..9 + headW, y -40..-10), expanded to a 50 px tall hit target
             c.head = it.menuable && it.phead > .5 ? {
-                l: layerX + (x + 3 * sc) * Ls, r: layerX + (x + (15 + it.headW) * sc) * Ls,
-                t: layerY + (top - 46 * sc) * Ls, b: layerY + (top - 4 * sc) * Ls,
+                l: layerX + (x - 2 * sc) * Ls, r: layerX + (x + (22 + it.headW) * sc) * Ls,
+                t: layerY + (top - 52 * sc) * Ls, b: layerY + (top - 2 * sc) * Ls,
                 x0: layerX + (x + 9 * sc) * Ls, bot: layerY + (top - 10 * sc) * Ls,
                 chev: layerX + (x + (9 + it.headW - 6) * sc) * Ls,
             } : null;
@@ -732,6 +756,7 @@ FocusScope {
         menuOx = Math.max(0, Math.min(mw, h.chev - x));
         menuPressed = false;
         menuCard = c;
+        hapticCall.call();
         console.info("y700-taskswitcher: menu " + Math.round(x) + "," + Math.round(y));
     }
     function closeMenu(): void {
@@ -754,6 +779,11 @@ FocusScope {
         service: "org.kde.kglobalaccel"; path: "/component/kwin"; dbusInterface: "org.kde.kglobalaccel.Component"
         method: "invokeShortcut"; arguments: ["y700-split"]
     }
+    KWinComponents.DBusCall {
+        id: hapticCall
+        service: "fyi.y700.ControlCenter"; path: "/ControlCenter"; dbusInterface: "fyi.y700.ControlCenter"
+        method: "haptic"
+    }
     function overClear(p): bool {
         const cx = width / 2, cy = height * .904, hw = clearArmed ? 130 : 32;
         return clearOpacity > .01 && mode === "recents" && cards.length > 0
@@ -763,7 +793,7 @@ FocusScope {
     // a finger on the screen (not on the edge: KWin's screen edge takes those, see edgeMove)
     function down(p): void {
         if (ended || gesture) return;
-        const g = { start: p, last: p, samples: [p], kind: null, card: null, edge: false };
+        const g = { start: p, last: p, samples: [p], kind: null, card: null, edge: false, rest: 0, seen: p.t };
         if (menuCard) {        // the menu up: this finger is for it (its item, or anywhere else = close it)
             g.kind = "menu";
             menuPressed = overMenuItem(p);
@@ -793,9 +823,12 @@ FocusScope {
         const g = gesture;
         if (!g) return;
         g.samples.push(p);
-        if (g.samples.length > 30) g.samples.shift();
+        // 64, not 30 (11-13): after a stall the speed is measured from the last position before it (Stack.velocity),
+        // and that one must still be here when the stall's own positions have come in (this panel: one per 8 ms)
+        if (g.samples.length > 64) g.samples.shift();
         const dx = p.x - g.start.x, dy = p.y - g.start.y, ddx = p.x - g.last.x;
         g.last = p;
+        Stack.restMoved(g, p.t);
         if (g.kind === "pending" && Math.hypot(dx, dy) > 8) {
             g.kind = Math.abs(dx) > Math.abs(dy) || !g.card ? "scroll" : "swipe";
             if (g.card) { g.card.press.to(1, ...Stack.K.press); g.card.item.headDown = false; }
@@ -808,15 +841,24 @@ FocusScope {
             spr.s.v = raw < lo ? lo - rub(lo - raw) : raw > hi ? hi + rub(raw - hi) : raw;
             spr.s.t = spr.s.v;
         } else if (g.kind === "swipe") {
-            const t = g.ty0 + dy;
+            let t = g.ty0 + dy;
+            const guardedUnarmed = g.card.guarded && !g.card.item.armed;
+            if (guardedUnarmed && t < -40) t = -40 + (t + 40) * 0.65;
             g.card.ty.v = g.card.ty.t = t > 0 ? t * .22 : t;
+            const dist = geo.top + geo.ch * (1 + Stack.lin(Stack.T.scale, -1)) / 2 + 3;
+            const prog = -g.card.ty.v / dist;
+            if (guardedUnarmed) {
+                g.card.item.dragWarn = prog > .22;
+            } else {
+                if (prog > .5 && !g.closeTicked) { g.closeTicked = true; hapticCall.call(); }
+                else if (prog < .4 && g.closeTicked) g.closeTicked = false;
+            }
         } else if (g.kind === "edgeApp") {
             const up = Math.max(0, -dy), travel = height * .42;
             const p01 = up / travel;
             const zz = g.z0 - p01;                    // starts from wherever an opening card was caught
             spr.z.v = spr.z.t = zz >= 0 ? zz : -(1 - Math.exp(zz * 1.2)) * .16;   // past the stack: rubber
-            const L = 1 + (geo.k - 1) * Stack.clamp(spr.z.v, -1, 1);
-            spr.s.v = spr.s.t = spr.s.v + ddx / (geo.E * L);
+            spr.s.v = spr.s.t = spr.s.v + ddx / geo.E;
             spr.b.v = spr.b.t = Stack.clamp(p01 * 2.6);
             spr.e.v = spr.e.t = 1;
             spr.lift.v = spr.lift.t = -Math.min(up, travel) * .32 * (1 - Stack.clamp(spr.z.v));
@@ -845,11 +887,17 @@ FocusScope {
         const g = gesture;
         if (!g) return;
         if (p) g.samples.push(p);
-        const last = p || g.last;
-        const v = Stack.velocity(g.samples, Date.now()), sp = Math.hypot(v.x, v.y);
+        const last = p || g.last, now = Date.now();
+        // the edge's lift comes without a position (p null): whether the finger had stopped first is the time since
+        // its last one, and only what this thread saw pass of it (Stack.rested, 11-13)
+        const v = Stack.velocity(g.samples, p ? now : g.last.t + Stack.rested(g, now)), sp = Math.hypot(v.x, v.y);
         gesture = null;
         holdAll(false);
         const dy = last.y - g.start.y, upAmt = -dy;
+        // one line per edge swipe: where it went and on what speed (the bed reads it, tests/ts-scenarios/gestures.sh;
+        // in the session's journal it says what a swipe that "went the wrong way" was taken for)
+        const went = what => console.info("y700-taskswitcher: swipe ended: " + what + ", " + Math.round(upAmt)
+            + " px up, " + v.x.toFixed(2) + " / " + v.y.toFixed(2) + " px/ms");
         if (closeCheck.running) closeCheck.restart();   // a card held back by the finger comes back now-ish
         if (g.kind === "clear") {
             clearPressed = false;
@@ -876,10 +924,12 @@ FocusScope {
         } else if (g.kind === "swipe" && cards.indexOf(g.card) >= 0) {
             const c = g.card;
             c.ty.held = false;
+            c.item.dragWarn = false;
             const dist = geo.top + geo.ch * (1 + Stack.lin(Stack.T.scale, -1)) / 2 + 3, prog = -c.ty.v / dist;   // to the card's bottom
             const commit = (v.y < -.4 && c.ty.v < -24) || prog > .5;   // vivo: half the way out, or a flick
             if (commit && c.guarded && !c.item.armed) {
                 c.item.arm();
+                hapticCall.call();
                 c.ty.to(0, ...Stack.K.back, v.y * 1000);
             } else if (commit) {
                 closeCard(c, v.y * 1000, true);
@@ -887,22 +937,30 @@ FocusScope {
                 c.ty.to(0, ...Stack.K.back, v.y * 1000);
             }
         } else if (g.kind === "edgeApp") {
-            spr.lift.to(0, 260, .9, v.y * 1000 * .32);
             const travel = height * .42, vz = v.y * 1000 / travel, vs = v.x * 1000 / geo.E;
             const flickUp = sp > .5 && -v.y > 1.7 * Math.abs(v.x);
             const flickSide = sp > .5 && Math.abs(v.x) > 1.7 * Math.abs(v.y);
             if ((flickUp && upAmt > 40) || upAmt > height * .55) {
+                went("home");
                 mode = "gesture";
-                goHomeFromApp();
+                goHomeFromApp(v.y);
             } else if (flickSide && upAmt < travel * .5) {
+                spr.lift.to(0, 260, .9, v.y * 1000 * .32);
+                went("switch");
                 const base = idxAt(g.s0);
                 let tgt = Math.round(spr.s.v + Math.sign(v.x) * .5);
                 if (tgt === base) tgt = base + Math.sign(v.x);     // a sideways flick always moves at least one app
                 openCard(cards[Stack.clamp(tgt, 0, maxS())] || focusCard, vs);
             } else if (upAmt > 70) {
+                spr.lift.to(0, 260, .9, v.y * 1000 * .32);
+                went("recents");
+                hapticCall.call();
                 enterRecentsFromApp(vz, vs);
             } else {
-                const back = (Math.abs(spr.s.v - g.s0) < .5 ? focusCard : cards[idxAt(spr.s.v)]) || focusCard;
+                spr.lift.to(0, 260, .9, v.y * 1000 * .32);
+                went("back");
+                const switched = Math.abs(spr.s.v - g.s0) >= .25 || Math.abs(last.x - g.start.x) >= 110;
+                const back = (!switched ? focusCard : cards[idxAt(spr.s.v)]) || focusCard;
                 openCard(back, vs);
                 // dock mode B+ (linux/dock y700-shellbar, 10-22): a short slow swipe that lands back on the same app
                 // brings the dock up over it. Not running = the call fails quietly.
@@ -910,11 +968,15 @@ FocusScope {
             }
         } else if (g.kind === "edgeDesk") {
             const flickUp = sp > .5 && -v.y > 1.7 * Math.abs(v.x), flickDown = sp > .5 && v.y > 1.7 * Math.abs(v.x);
-            if (!flickDown && (flickUp || spr.e.v > .38)) openRecentsFromDesk(-v.y * 1000 / 300);
+            const open = !flickDown && (flickUp || spr.e.v > .38);
+            went(open ? "recents" : "desktop");
+            if (open) { hapticCall.call(); openRecentsFromDesk(-v.y * 1000 / 300); }
             else leaveToDesk();
         } else if (g.kind === "edgeRecents") {
             spr.lift.to(0, ...Stack.K.lift);
-            if (upAmt > 50 || (sp > .5 && v.y < 0)) leaveToDesk();
+            const leave = upAmt > 50 || (sp > .5 && v.y < 0);
+            went(leave ? "desktop" : "stay");
+            if (leave) leaveToDesk();
         }
         kick();
     }
@@ -927,7 +989,7 @@ FocusScope {
         spr.s.held = false;
         clearPressed = false;
         menuPressed = false;
-        if (g.card) { g.card.press.to(1, ...Stack.K.press); g.card.ty.held = false; g.card.item.headDown = false; }
+        if (g.card) { g.card.press.to(1, ...Stack.K.press); g.card.ty.held = false; g.card.item.headDown = false; g.card.item.dragWarn = false; }
         if (g.kind === "pending" || g.kind === "scroll") spr.s.to(restS(idxAt(spr.s.v)), ...Stack.K.scroll);
         else if (g.kind === "swipe" && cards.indexOf(g.card) >= 0) g.card.ty.to(0, ...Stack.K.back);
         else if (g.kind === "edgeApp") { spr.lift.to(0, 260, .9); openCard(focusCard, 0); }
@@ -938,11 +1000,12 @@ FocusScope {
 
     // ---- the bottom edge, from the C++ plugin: cumulative offsets since the finger touched it ----
     // p0: where the gesture starts in the plugin's cumulative offsets; {0,0} unless picked up late
-    function edgeDown(p0): bool {
+    // t: the time of that start (edgeMove)
+    function edgeDown(p0, t): bool {
         closeMenu();
         splitAfter = null;     // 「分屏」 caught on its way: the swipe decides where it goes, split screen is off
-        const p = { x: p0.x, y: p0.y, t: Date.now() };
-        const g = { start: p, last: p, samples: [p], kind: null, card: null, edge: true };
+        const p = { x: p0.x, y: p0.y, t: t };
+        const g = { start: p, last: p, samples: [p], kind: null, card: null, edge: true, rest: 0, seen: t };
         if (mode === "homing") {     // caught on its way home: it is the desktop now, and the swipe starts from there
             spr.h.jump(0); spr.z.jump(0); spr.e.jump(0); spr.b.jump(0); spr.s.jump(restS(0)); spr.pj.jump(0);
             focusCard = null; originCard = null; mode = "desk";
@@ -975,17 +1038,26 @@ FocusScope {
         return true;
     }
     property bool edgeLate: false     // the edge moved while a finger on the cards owned the input
+    // when the swipe on the edge began (main.qml's y700EdgeT0, set as the plugin reports it, before this view is
+    // built for it)
+    property real edgeT0: 0
     function edgeMove(x, y): void {
         if (ended || !spr) return;
+        let t = Date.now();
         if (!gesture) {
+            // The swipe's first position is as old as the swipe, not as this call: from an app the view is built
+            // on that position (80-140 ms in the bed, 11-13) and is handed it once it stands, and the positions
+            // that queued up meanwhile follow within a millisecond or two. Timed "now", the whole flick read as
+            // one instant (see Stack.velocity). Picked up late it is from now.
+            if (!edgeLate && edgeT0 < t && edgeT0 > t - 1000) t = edgeT0;
             // picked up after the other finger lifted: start from here, or the stack jumps by the offset so far
-            if (!edgeDown(edgeLate ? { x: x, y: y } : { x: 0, y: 0 })) return;
+            if (!edgeDown(edgeLate ? { x: x, y: y } : { x: 0, y: 0 }, t)) return;
             edgeLate = false;
         } else if (!gesture.edge) {
             edgeLate = true;
             return;            // a finger on the cards drives it; the edge waits
         }
-        move({ x: x, y: y, t: Date.now() });
+        move({ x: x, y: y, t: t });
     }
     function edgeUp(): void {
         edgeLate = false;
@@ -1061,8 +1133,13 @@ FocusScope {
         target: root
         property: "opacity"
         to: 0
-        duration: root.reduced ? 0 : 180
-        easing.type: Easing.OutCubic
+        // not the 300 ms of the table's "general transition": the C++ plugin takes the view away
+        // animationTime(200) after it called hideAnimation() (README 多任务卡片「退出动画会被 C++ 截断」), and a
+        // longer fade would be cut off a third short. So its curve only (11-13; before: OutCubic), in 180 ms,
+        // times the speed as that timer is
+        duration: root.reduced ? 0 : 180 * root.speed
+        easing.type: Easing.BezierSpline
+        easing.bezierCurve: [0.33, 0, 0.67, 1, 1, 1]
     }
     function instantHide(): void { state.deactivate(true); }
     function hide(): void { dismiss(); }
@@ -1156,15 +1233,15 @@ FocusScope {
     // that maps here joins the desktop layer at once instead of popping in when the effect ends
     Connections {
         target: KWinComponents.Workspace
-        function onWindowAdded(w): void { if (root.built && w && w.dock) root.refreshDocks(); }
+        function onWindowAdded(w): void { if (root.built && w && w.dock) root.refreshDocks(null); }
         function onWindowRemoved(w): void {
-            if (root.built && w && w.dock) root.refreshDocks();
+            if (root.built && w && w.dock) root.refreshDocks(w);
             if (w && w.dock) root.appDocks = root.appDocks.filter(d => d !== w);
         }
     }
-    function refreshDocks(): void {
+    function refreshDocks(removed): void {
         const scr = targetScreen;
-        docks = KWinComponents.Workspace.stackingOrder.filter(w => w.dock && w.output === scr && !w.minimized);
+        docks = KWinComponents.Workspace.stackingOrder.filter(w => w !== removed && w.dock && w.output === scr && !w.minimized);
     }
 
     // everything under the panel-over-an-app layer, in one item: what that layer's glass blurs
@@ -1266,7 +1343,7 @@ FocusScope {
         font.pixelSize: 20
         font.weight: Font.DemiBold
         opacity: root.emptyShown ? 1 : 0
-        Behavior on opacity { enabled: !root.reduced; NumberAnimation { duration: 200 } }
+        Behavior on opacity { enabled: !root.reduced; NumberAnimation { duration: 200 * root.speed; easing.type: Easing.OutCubic } }
     }
 
     // close all: a 52 px round button; the first tap turns it into a red "tap again" block for 3 s
@@ -1287,12 +1364,28 @@ FocusScope {
             color: root.clearArmed ? Qt.rgba(1, 59 / 255, 48 / 255, 0.94) : Qt.rgba(1, 1, 1, 0.16)
             border.width: 1
             border.color: root.clearArmed ? Qt.rgba(1, 1, 1, 0.10) : Qt.rgba(1, 1, 1, 0.16)
-            scale: root.clearPressed && !root.reduced ? 0.94 : 1
+            // pressed: the press feedback of the whole shell (vivo's pair of curves, the control centre's
+            // Press.qml: down in 200 ms on (0.25, 0.45, 0.30, 1), back up in 250 ms on (0.25, 0.45, 0.35, 1)), to
+            // 0.90 while it is the small round button and to 0.97 as the wide red block. Which way it is going
+            // is read from targetValue, as there. The morph between the two shapes (width, radius, spacing, the
+            // label) is the table's "move": 250 ms on (0.25, 0.10, 0.25, 1).
+            // 11-13, the owner's pick from linux/design/motion-compare-20261113.html; before: 0.94 in 160 ms
+            // and the morph in 220 ms, both OutQuint
+            scale: root.clearPressed && !root.reduced ? (root.clearArmed ? 0.97 : 0.90) : 1
             clip: true
-            Behavior on width { enabled: !root.reduced; NumberAnimation { duration: 220; easing.type: Easing.OutQuint } }
-            Behavior on radius { enabled: !root.reduced; NumberAnimation { duration: 220; easing.type: Easing.OutQuint } }
-            Behavior on color { enabled: !root.reduced; ColorAnimation { duration: 150 } }
-            Behavior on scale { enabled: !root.reduced; NumberAnimation { duration: 160; easing.type: Easing.OutQuint } }
+            Behavior on width { enabled: !root.reduced; NumberAnimation { duration: 250 * root.speed; easing.type: Easing.BezierSpline; easing.bezierCurve: [0.25, 0.10, 0.25, 1, 1, 1] } }
+            Behavior on radius { enabled: !root.reduced; NumberAnimation { duration: 250 * root.speed; easing.type: Easing.BezierSpline; easing.bezierCurve: [0.25, 0.10, 0.25, 1, 1, 1] } }
+            Behavior on color { enabled: !root.reduced; ColorAnimation { duration: 150 * root.speed; easing.type: Easing.OutCubic } }
+            Behavior on scale {
+                id: clearPress
+                enabled: !root.reduced
+                readonly property bool down: clearPress.targetValue < 1
+                NumberAnimation {
+                    duration: (clearPress.down ? 200 : 250) * root.speed
+                    easing.type: Easing.BezierSpline
+                    easing.bezierCurve: clearPress.down ? [0.25, 0.45, 0.30, 1, 1, 1] : [0.25, 0.45, 0.35, 1, 1, 1]
+                }
+            }
 
             // the touch glow under the finger (mockup .glow): on at once, fades in 220 ms
             RadialGradient {
@@ -1308,13 +1401,13 @@ FocusScope {
                 }
                 Behavior on opacity {
                     enabled: !root.reduced
-                    NumberAnimation { duration: root.clearPressed ? 0 : 220 }
+                    NumberAnimation { duration: root.clearPressed ? 0 : 220 * root.speed }
                 }
             }
             Row {
                 anchors.centerIn: parent
                 spacing: root.clearArmed ? 10 : 0
-                Behavior on spacing { enabled: !root.reduced; NumberAnimation { duration: 220; easing.type: Easing.OutQuint } }
+                Behavior on spacing { enabled: !root.reduced; NumberAnimation { duration: 250 * root.speed; easing.type: Easing.BezierSpline; easing.bezierCurve: [0.25, 0.10, 0.25, 1, 1, 1] } }
                 Item {       // the "x"
                     width: 24
                     height: 24
@@ -1329,8 +1422,8 @@ FocusScope {
                     width: root.clearArmed ? clearLabel.implicitWidth : 0
                     opacity: root.clearArmed ? 1 : 0
                     visible: width > 0.5
-                    Behavior on width { enabled: !root.reduced; NumberAnimation { duration: 220; easing.type: Easing.OutQuint } }
-                    Behavior on opacity { enabled: !root.reduced; NumberAnimation { duration: 150 } }
+                    Behavior on width { enabled: !root.reduced; NumberAnimation { duration: 250 * root.speed; easing.type: Easing.BezierSpline; easing.bezierCurve: [0.25, 0.10, 0.25, 1, 1, 1] } }
+                    Behavior on opacity { enabled: !root.reduced; NumberAnimation { duration: 150 * root.speed; easing.type: Easing.OutCubic } }
                     Text {
                         id: clearLabel
                         renderType: Text.QtRendering   // stays sharp while the stack layer scales
@@ -1341,14 +1434,29 @@ FocusScope {
                     }
                 }
             }
+            Rectangle {
+                id: clearBar
+                visible: root.clearArmed
+                x: 0
+                anchors.bottom: parent.bottom
+                height: 3
+                width: parent.width * barScale
+                property real barScale: 1
+                color: Qt.rgba(1, 1, 1, 0.55)
+                NumberAnimation on barScale {
+                    id: clearCountdown
+                    running: false
+                    from: 1; to: 0
+                    duration: 3000
+                }
+            }
         }
     }
 
-    // the header's ▾ menu (vivo's long-press menu, as linux/split's handle menu: #282828, radius 18, a row 48 high,
-    // icon 16 at 20, text 15 at 46, 6 px top and bottom; in 0.3 -> 1.02 -> 1 from the ▾, out to 0.3 in 200 ms)
+    // the header's ▾ menu: subtle 0.92 scale from the ▾ with crisp ease-out
     Kirigami.ShadowedRectangle {
         id: menuBox
-        property real s: 0.3
+        property real s: 0.92
         x: root.menuRect.x; y: root.menuRect.y; width: root.menuRect.width; height: root.menuRect.height
         radius: 18
         color: "#282828"
@@ -1360,8 +1468,10 @@ FocusScope {
         visible: opacity > 0.005
         // the press: radius 12 keeps its corners inside the box's 18 at 6 px in
         Rectangle {
-            visible: root.menuPressed
-            x: 0; y: 6; width: parent.width; height: 48
+            opacity: root.menuPressed ? 1 : 0
+            visible: opacity > 0.005
+            Behavior on opacity { enabled: !root.reduced; NumberAnimation { duration: 110 * root.speed; easing.type: Easing.OutCubic } }
+            x: 6; y: 6; width: parent.width - 12; height: 48
             radius: 12
             color: Qt.rgba(1, 1, 1, 0.15)
         }
@@ -1385,25 +1495,22 @@ FocusScope {
         if (menuUp) {
             menuOut.stop();
             if (reduced) { menuBox.s = 1; menuBox.opacity = 1; return; }
-            menuBox.s = 0.3; menuBox.opacity = 0; menuIn.restart();
+            menuBox.s = 0.92; menuBox.opacity = 0; menuIn.restart();
         } else if (menuBox.opacity > 0) {
             menuIn.stop();
             if (reduced) { menuBox.opacity = 0; return; }
             menuOut.restart();
         }
     }
-    SequentialAnimation {
+    ParallelAnimation {
         id: menuIn
-        ParallelAnimation {
-            NumberAnimation { target: menuBox; property: "s"; to: 1.02; duration: 250; easing.type: Easing.BezierSpline; easing.bezierCurve: [0.37, 0.75, 0.46, 1, 1, 1] }
-            NumberAnimation { target: menuBox; property: "opacity"; to: 1; duration: 250; easing.type: Easing.BezierSpline; easing.bezierCurve: [0.33, 0, 0.67, 1, 1, 1] }
-        }
-        NumberAnimation { target: menuBox; property: "s"; to: 1; duration: 150; easing.type: Easing.BezierSpline; easing.bezierCurve: [0.33, 0, 0.67, 1, 1, 1] }
+        NumberAnimation { target: menuBox; property: "s"; to: 1; duration: 180 * root.speed; easing.type: Easing.BezierSpline; easing.bezierCurve: [0.23, 1, 0.32, 1, 1, 1] }
+        NumberAnimation { target: menuBox; property: "opacity"; to: 1; duration: 150 * root.speed; easing.type: Easing.OutCubic }
     }
     ParallelAnimation {
         id: menuOut
-        NumberAnimation { target: menuBox; property: "s"; to: 0.3; duration: 200; easing.type: Easing.BezierSpline; easing.bezierCurve: [0.3, 0, 0.5, 1, 1, 1] }
-        NumberAnimation { target: menuBox; property: "opacity"; to: 0; duration: 200; easing.type: Easing.BezierSpline; easing.bezierCurve: [0.3, 0, 0.5, 1, 1, 1] }
+        NumberAnimation { target: menuBox; property: "s"; to: 0.92; duration: 140 * root.speed; easing.type: Easing.BezierSpline; easing.bezierCurve: [0.23, 1, 0.32, 1, 1, 1] }
+        NumberAnimation { target: menuBox; property: "opacity"; to: 0; duration: 140 * root.speed; easing.type: Easing.OutCubic }
     }
 
     // toast
@@ -1418,8 +1525,8 @@ FocusScope {
         border.color: Qt.rgba(1, 1, 1, 0.08)
         opacity: root.toastOn ? 1 : 0
         visible: opacity > 0.01
-        Behavior on opacity { enabled: !root.reduced; NumberAnimation { duration: 180; easing.type: Easing.OutCubic } }
-        Behavior on y { enabled: !root.reduced; NumberAnimation { duration: 180; easing.type: Easing.OutCubic } }
+        Behavior on opacity { enabled: !root.reduced; NumberAnimation { duration: 200 * root.speed; easing.type: Easing.BezierSpline; easing.bezierCurve: [0.23, 1, 0.32, 1, 1, 1] } }
+        Behavior on y { enabled: !root.reduced; NumberAnimation { duration: 200 * root.speed; easing.type: Easing.BezierSpline; easing.bezierCurve: [0.23, 1, 0.32, 1, 1, 1] } }
         Text {
             renderType: Text.QtRendering   // stays sharp while the stack layer scales
             id: toastLabel

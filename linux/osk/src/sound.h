@@ -25,6 +25,7 @@ public:
     ~Sound() override;
 
     bool available() const { return m_loop != nullptr; }   // the stream itself may be rebuilding
+    int volume() const { return m_volume.load(); }
     void setActive(bool on);          // run the stream while the owner types (not merely while it is visible)
     void setVolume(int level);        // 0..10, linear like vivo
     void setStyle(int style);         // Standard / Soft / Mechanical

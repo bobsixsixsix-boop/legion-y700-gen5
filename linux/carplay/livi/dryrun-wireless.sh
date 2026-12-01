@@ -16,7 +16,7 @@ OUT=/root/livi-dryrun-wireless.txt
 U=user
 H=/home/$U
 CFG=$H/.config/LIVI/config.json
-CORE='^/opt/livi-10.3.0/resources/core/livi-core'
+CORE='^/opt/livi-10.5.0/resources/core/livi-core'
 UE="sudo -u $U env -u SUDO_USER -u SUDO_UID -u SUDO_GID -u SUDO_COMMAND XDG_RUNTIME_DIR=/run/user/1000 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus"
 AA_UUID=4de17a00-52cb-11e6-bdf4-0800200c9a66
 
@@ -64,14 +64,15 @@ while [ $i -lt 60 ] && ! nmcli -t -f DEVICE,STATE dev | grep -q '^wlp1s0:connect
 snap after
 echo "== launcher and LIVI log: wireless lines"
 # the launcher's log holds LIVI's own lines too: each line once; the iPhone's reconnect pages (it is not here) left out
-grep -h -E '\[(aa|hfp|bt|helperd|wifi|wifi-ap|cp)\]|BLE|profile|advertis|error|fail|refus' \
+# [devices]: 10.5.0 holds its paging until the hotspot is on air ("paging waits for the access point")
+grep -h -E '\[(aa|hfp|bt|helperd|wifi|wifi-ap|cp|devices)\]|BLE|profile|advertis|error|fail|refus' \
     $H/.cache/y700-carplay/livi.log $H/.config/LIVI/log/LIVI.log 2>/dev/null | awk '!seen[$0]++' | cut_secrets |
     grep -v -E 'reconnect: (paging|.*br-connection-refused)' | cut -c1-220 | head -120
 echo "== hotspot (journal of livi-wifi-ap)"
-journalctl -u livi-wifi-ap.service --since "@$t0" --no-pager -o short 2>&1 | cut_secrets |
+journalctl -u livi-wifi-ap.service --since "@$t0" --no-pager --no-hostname -o short 2>&1 | cut_secrets |
     grep -E 'wifi-ap\]|ap-settle|AP-ENABLED|AP-DISABLED|AP-STA|refused|failed|Started|Stopped' | cut -c1-220 | head -60
 echo "== leftovers"
-pgrep -a -f 'livi-(core|helperd|compositor|gst)|avahi-(daemon|publish|browse)' || echo none
+pgrep -a -f 'livi-(core|helperd|compositor|gst|output)|avahi-(daemon|publish|browse)' || echo none   # output: 10.5.0's gst-host
 echo "== checklist"
 y700-checklist 2>&1 | grep -E 'CarPlay|WARN' | cut -c1-300
 echo "== done $(date +%T)"

@@ -1,0 +1,51 @@
+#!/bin/sh
+# y700-rustdesk: on-demand control for rustdesk.service.
+# Why: rustdesk.service spawns --service/--server/--tray continuously (~230 wakeups/s, ~1.5% CPU),
+# preventing APSS deep sleep and raising screen-off standby from ~130 mW to ~445 mW.
+# Keeping rustdesk.service disabled at boot and toggling it on demand restores 130 mW standby.
+#
+#   y700-rustdesk status [--short]   print "on" or "off" (no root needed)
+#   y700-rustdesk on                 start rustdesk.service (session only, stays disabled at boot)
+#   y700-rustdesk off                stop rustdesk.service and clean up --server/--tray children
+#   y700-rustdesk toggle             flip on <-> off
+set -eu
+
+UNIT=rustdesk.service
+SELF=/usr/local/bin/y700-rustdesk
+
+is_on() {
+    systemctl is-active --quiet "$UNIT" 2>/dev/null
+}
+
+case "${1:-status}" in
+    status)
+        if is_on; then
+            echo on
+        else
+            echo off
+        fi
+        exit 0
+        ;;
+    on|off|toggle)
+        if [ "$(id -u)" -ne 0 ]; then
+            exec sudo -n "$SELF" "$1"
+        fi
+        ;;
+    *)
+        echo "usage: y700-rustdesk [status|on|off|toggle]" >&2
+        exit 2
+        ;;
+esac
+
+action="$1"
+if [ "$action" = "toggle" ]; then
+    if is_on; then action=off; else action=on; fi
+fi
+
+if [ "$action" = "on" ]; then
+    systemctl start "$UNIT"
+else
+    systemctl stop "$UNIT" || true
+    # Ensure user-session helper processes spawned by --service are gone
+    pkill -f "rustdesk --(server|tray|service)" 2>/dev/null || true
+fi

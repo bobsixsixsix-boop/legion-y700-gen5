@@ -1,9 +1,9 @@
 #!/bin/bash
-# linux/carplay/livi/install-livi.sh -- set LIVI 10.3.0 up for the y700 "CarPlay" icon, by hand instead of LIVI's own
-# install.sh (2026-10-17; 9.4.0 until 10-23, 10.0.0 until 11-04). Run as root on the tablet from a copy of this
-# directory; running it again is safe.
+# linux/carplay/livi/install-livi.sh -- set LIVI 10.5.0 up for the y700 "CarPlay" icon, by hand instead of LIVI's own
+# install.sh (2026-10-17; 9.4.0 until 10-23, 10.0.0 until 11-04, 10.3.0 until 11-14). Run as root on the tablet from
+# a copy of this directory; running it again is safe.
 #
-# Expects /opt/livi-10.3.0 (the official arm64 AppImage unpacked with --appimage-extract, /opt/livi -> it) and the
+# Expects /opt/livi-10.5.0 (the official arm64 AppImage unpacked with --appimage-extract, /opt/livi -> it) and the
 # MFi authentication coprocessor on I2C bus 99 (/dev/i2c-99, not part of this tree), and gcc (for the colorimetry shim). Does:
 #   0. the unpacked tree's directories 0755: 10.0.0's AppImage has them at 0700, which works on its FUSE mount (owned
 #      by whoever runs it) but, unpacked as root, kept the desktop user out of resources/ (10-23); a file or
@@ -45,7 +45,7 @@ export LC_ALL=C
 HERE=$(cd "$(dirname "$0")" && pwd)
 U=user
 H=/home/$U
-LIVI=/opt/livi-10.3.0
+LIVI=/opt/livi-10.5.0
 RES=$LIVI/resources
 HELPER=$RES/driver/livi-helperd
 
@@ -77,8 +77,9 @@ tmp=$(mktemp)
 {
     echo "# y700 (linux/carplay/livi/install-livi.sh): LIVI's 99-LIVI-helper.sudoers.template, the helper's root-owned"
     echo "# copy in $LIVI instead of ~/.config/LIVI/driver/ (only staged there when LIVI runs from an AppImage mount)."
-    sed -e "s#/home/__USERNAME__/.config/LIVI/driver/livi-helperd#$HELPER#" -e "s#__USERNAME__#$U#g" \
-        "$RES/99-LIVI-helper.sudoers.template"
+    # 10.5.0's template says __HELPER__ where the earlier ones spelled the staged path out
+    sed -e "s#/home/__USERNAME__/.config/LIVI/driver/livi-helperd#$HELPER#" -e "s#__HELPER__#$HELPER#g" \
+        -e "s#__USERNAME__#$U#g" "$RES/99-LIVI-helper.sudoers.template"
 } >"$tmp"
 grep -q "$HELPER" "$tmp" || { echo "   template changed, check it"; exit 1; }
 visudo -cqf "$tmp"

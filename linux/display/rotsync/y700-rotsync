@@ -1,0 +1,10 @@
+#!/bin/sh
+# y700-rotsync: keep KWin's stored manual rotation equal to the auto-rotated one, so waking the screen does not
+# spin it 180 degrees and back (wuji 11-13). KWin 6.6 releases the accelerometer while the panel is off; on wake
+# OrientationSensor::subscribe() first reports Undefined, applyOrientationReading() then falls back to the manual
+# transform (the stored "transform" in kwinoutputconfig.json, whatever was last set by hand), and only the real
+# reading a moment later turns it back. A rotation request sets transform = manualTransform, so asking for the
+# rotation the screen already has (y700-keeprot; kscreen-doctor drops an unchanged one) changes nothing on screen
+# and makes the fallback land where it already is. y700-keeprot -f does that after every turn.
+# DSI-1: the built-in panel's name on both tablets (wuji NOTES.md; Gen5 checked 2026-11-13)
+exec y700-keeprot -f DSI-1

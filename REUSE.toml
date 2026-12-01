@@ -11,6 +11,8 @@
 version = 1
 
 # 1. Default for everything not matched below: scripts, programs, configuration.
+#    Files carrying their own SPDX header (e.g. image/* under MIT, KDE Wayland
+#    protocol XMLs under MIT-CMU or LGPL-2.1-or-later) win under "closest".
 [[annotations]]
 path = "**"
 precedence = "closest"
@@ -25,71 +27,26 @@ precedence = "override"
 SPDX-FileCopyrightText = "2026 bobsixsixsix-boop"
 SPDX-License-Identifier = "CC-BY-SA-4.0"
 
-# 3. Kernel patches under linux/kernel-*/, including the cumulative
-#    y700*.patch diffs and the .patch.upstream originals. Released under
-#    GPL-2.0-only like the kernel; see PATCHES.md for each patch's origin.
+# 3. Kernel patches under linux/kernel-*/. Released under GPL-2.0-only like
+#    the kernel; see PATCHES.md for each patch's author and origin.
 [[annotations]]
 path = [
   "linux/kernel-*/**.patch",
-  "linux/kernel-*/**.patch.upstream",
 ]
 precedence = "override"
 SPDX-FileCopyrightText = "The authors named in each patch (From:, Signed-off-by:; see PATCHES.md)"
 SPDX-License-Identifier = "GPL-2.0-only"
 
-# 4. Kernel configuration under linux/kernel-*/.
+# 4. Kernel patch kept outside linux/kernel-*/ (ath12k driver parameter).
 [[annotations]]
-path = [
-  "linux/kernel-*/config-*",
-  "linux/kernel-*/inventory/config-*",
-  "linux/kernel-*/*.fragment",
-]
-precedence = "override"
-SPDX-FileCopyrightText = [
-  "2026 Joonhoe Kim and contributors (tb323fu-linux)",
-  "2026 bobsixsixsix-boop",
-]
-SPDX-License-Identifier = "GPL-2.0-only"
-
-# 5. Unmodified copies of upstream tb323fu-linux kernel configuration.
-[[annotations]]
-path = [
-  "linux/kernel-y5/baldur-extra.fragment",
-  "linux/kernel-y5/config-tb323fu-t49",
-  "linux/kernel-y8/inventory/config-t49.release",
-]
-precedence = "override"
-SPDX-FileCopyrightText = "2026 Joonhoe Kim and contributors (tb323fu-linux)"
-SPDX-License-Identifier = "GPL-2.0-only"
-
-# 6. Kernel patches kept outside linux/kernel-*/ (drafts and a driver parameter).
-[[annotations]]
-path = [
-  "linux/audio/aw882xx-mute-on-trigger.DRAFT.patch",
-  "linux/audio/aw882xx-quiet-stream-log.DRAFT.patch",
-  "linux/power/soc-qcom-ice-runtime-pm.DRAFT.patch",
-  "linux/wifi/ath12k-wcn7860-mlo-param.patch",
-]
+path = "linux/wifi/ath12k-wcn7860-mlo-param.patch"
 precedence = "override"
 SPDX-FileCopyrightText = "2026 bobsixsixsix-boop"
 SPDX-License-Identifier = "GPL-2.0-only"
 
-# 7. A patch to an upstream board device tree, which is BSD-3-Clause.
-[[annotations]]
-path = "linux/audio/1050-arm64-dts-qcom-baldur-audio-aw882xx-fade-flag.DRAFT.patch"
-precedence = "override"
-SPDX-FileCopyrightText = [
-  "2026 Joonhoe Kim and contributors (tb323fu-linux board device trees)",
-  "2026 bobsixsixsix-boop",
-]
-SPDX-License-Identifier = "BSD-3-Clause"
-
-# 8. Scripts that embed Linux kernel source excerpts as patch anchors.
+# 5. Scripts that embed Linux kernel source excerpts as patch anchors.
 [[annotations]]
 path = [
-  "linux/kernel-y6/make-1032.py",
-  "linux/kernel-y7/make-1033.py",
-  "linux/kernel-y8/make-1041.py",
   "linux/carplay/aptest/txdbg-patch.py",
   "linux/carplay/aptest/noenc-patch.py",
 ]
@@ -100,14 +57,14 @@ SPDX-FileCopyrightText = [
 ]
 SPDX-License-Identifier = "GPL-2.0-only"
 
-# 9. LIVI integration (CarPlay / wireless Android Auto), GPL-3.0-or-later like LIVI.
+# 6. LIVI integration (CarPlay / wireless Android Auto), GPL-3.0-or-later like LIVI.
 [[annotations]]
 path = "linux/carplay/livi/**"
 precedence = "closest"
 SPDX-FileCopyrightText = "2026 bobsixsixsix-boop"
 SPDX-License-Identifier = "GPL-3.0-or-later"
 
-# 10. Unmodified copies of tb323fu-linux files (MIT).
+# 7. Unmodified copies of tb323fu-linux files (MIT).
 [[annotations]]
 path = [
   "y700-recovery/tools/boot-repack-kernel.py",
@@ -118,15 +75,15 @@ precedence = "override"
 SPDX-FileCopyrightText = "2026 Joonhoe Kim and contributors"
 SPDX-License-Identifier = "MIT"
 
-# 11. Copy of a tb323fu-linux document (docs/recovery.md at 0c7c0c4); changes: a note
-#     at the top, relative links rewritten to the upstream repository.
+# 8. Copy of a tb323fu-linux document (docs/recovery.md at 0c7c0c4); changes: a note
+#    at the top, relative links rewritten to the upstream repository.
 [[annotations]]
 path = "y700-recovery/notes/recovery.md"
 precedence = "override"
 SPDX-FileCopyrightText = "2026 Joonhoe Kim and contributors"
 SPDX-License-Identifier = "CC-BY-SA-4.0"
 
-# 12. Files adapted from tb323fu-linux (MIT upstream).
+# 9. Files adapted from tb323fu-linux (MIT upstream).
 [[annotations]]
 path = [
   "linux/usbport/y700-usb-port",
@@ -136,8 +93,7 @@ path = [
   "linux/power/keyhold-event-driven.patch",
   "linux/power/keyhold-model-test.py",
   "linux/power/tb323fu-dsp-no-cdsp.conf",
-  "linux/kernel-y17/init",
-  "linux/kernel-y17/test-root-selection.sh",
+  "linux/kernel-initramfs/init",
 ]
 precedence = "override"
 SPDX-FileCopyrightText = [
@@ -146,7 +102,7 @@ SPDX-FileCopyrightText = [
 ]
 SPDX-License-Identifier = "MIT"
 
-# 13. Patch against the tb323fu-linux helper (GPL-3.0-or-later upstream).
+# 10. Patch against the tb323fu-linux helper (GPL-3.0-or-later upstream).
 [[annotations]]
 path = "linux/power/helperd-slow-poll.patch"
 precedence = "override"
@@ -156,23 +112,7 @@ SPDX-FileCopyrightText = [
 ]
 SPDX-License-Identifier = "GPL-3.0-or-later"
 
-# 14. Patch and edit scripts for kwin-effect-upscale (GPL-2.0-or-later upstream).
-#     kwin-upscale-x11.sh and sgsr.frag in the same directory carry their own
-#     complete SPDX headers and fall under annotation 1 ("closest").
-[[annotations]]
-path = [
-  "linux/games/sgsr/kwin-effect-upscale-sgsr.patch",
-  "linux/games/sgsr/add-sgsr.py",
-  "linux/games/sgsr/add-rotation-aspect.py",
-]
-precedence = "override"
-SPDX-FileCopyrightText = [
-  "2026 Jens Koehler (kwin-effect-upscale)",
-  "2026 bobsixsixsix-boop",
-]
-SPDX-License-Identifier = "GPL-2.0-or-later"
-
-# 15. Task cards built on Plasma Mobile's mobiletaskswitcher (GPL-2.0-or-later,
+# 11. Task cards built on Plasma Mobile's mobiletaskswitcher (GPL-2.0-or-later,
 #     as declared in metadata.json).
 [[annotations]]
 path = [
@@ -187,7 +127,7 @@ SPDX-FileCopyrightText = [
 ]
 SPDX-License-Identifier = "GPL-2.0-or-later"
 
-# 16. Own reimplementation of a published reproducer sequence; the file's
+# 12. Own reimplementation of a published reproducer sequence; the file's
 #     header states the license but no copyright holder.
 [[annotations]]
 path = "linux/power/cx-collapse/dczva-stress.c"
@@ -195,29 +135,7 @@ precedence = "override"
 SPDX-FileCopyrightText = "2026 bobsixsixsix-boop"
 SPDX-License-Identifier = "GPL-2.0-or-later"
 
-# 17. Screenshots of this project's UI over KDE Plasma 6.6's default wallpaper
-#     "Sub-Arctic" (wallpapers/Next in KDE breeze, CC-BY-SA-4.0). The app icons
-#     in them are their owners' trademarks.
-[[annotations]]
-path = [
-  "linux/dock/tests/shots/01-desktop.png",
-  "linux/dock/tests/shots/c2-notes.png",
-  "linux/dock/tests/shots/c3-swiped.png",
-  "linux/dock/tests/shots/c4-cleared.png",
-  "linux/dock/tests/shots/d-rundot.png",
-  "linux/dock/tests/shots/h-widget-grid.png",
-  "linux/dock/tests/shots/r1-notes-real.png",
-  "linux/dock/tests/shots/r4-banners-real.png",
-  "linux/dock/tests/shots/r8-notes-real.png",
-]
-precedence = "override"
-SPDX-FileCopyrightText = [
-  "2026 bobsixsixsix-boop",
-  "Krystian Zajdel (KDE Plasma wallpaper Sub-Arctic)",
-]
-SPDX-License-Identifier = "CC-BY-SA-4.0"
-
-# 18. Patches against libcamera 0.7.0 (LGPL-2.1-or-later). 0001-0004 come from
+# 13. Patches against libcamera 0.7.0 (LGPL-2.1-or-later). 0001-0004 come from
 #     mzakamin-hub/iceland-mainline 990a0597 (packaging/libcamera/; authors in
 #     each patch's Author: field), 0002 hand-ported to 0.7.0; 0005 is our own.
 [[annotations]]
@@ -231,7 +149,7 @@ SPDX-FileCopyrightText = [
 ]
 SPDX-License-Identifier = "LGPL-2.1-or-later"
 
-# 19. The Stage Manager and split-screen KWin scripts: own code, MIT as their
+# 14. The Stage Manager and split-screen KWin scripts: own code, MIT as their
 #     metadata.json declares (ideas from HyprKwin's stage layout, no code taken).
 [[annotations]]
 path = [
@@ -242,10 +160,25 @@ precedence = "override"
 SPDX-FileCopyrightText = "2026 bobsixsixsix-boop"
 SPDX-License-Identifier = "MIT"
 
-# 20. The KWin corner effect for both: own code built against KWin,
-#     GPL-2.0-or-later as KWin and as its metadata.json declares.
+# 15. Own KWin C++ effect plugins (rounded corners, two-finger long-press,
+#     OSK input gate): GPL-2.0-or-later as KWin and as their metadata.json declare.
 [[annotations]]
-path = "linux/stage/kwin-corners/**"
+path = [
+  "linux/stage/kwin-corners/**",
+  "linux/gesture/longpress/**",
+  "linux/osk/kwin-gate/**",
+]
 precedence = "override"
 SPDX-FileCopyrightText = "2026 bobsixsixsix-boop"
+SPDX-License-Identifier = "GPL-2.0-or-later"
+
+# 16. Rotation crossfade KWin C++ effect adapted from KWin 6.6's built-in
+#     screentransform effect (GPL-2.0-or-later).
+[[annotations]]
+path = "linux/display/screentransform/**"
+precedence = "closest"
+SPDX-FileCopyrightText = [
+  "2021 Aleix Pol Gonzalez <aleixpol@kde.org>",
+  "2026 bobsixsixsix-boop",
+]
 SPDX-License-Identifier = "GPL-2.0-or-later"

@@ -23,7 +23,8 @@ LIVI_NM_CONF=${Y700_AP_NM_CONF:-/etc/NetworkManager/conf.d/99-livi-ap-unmanaged.
 NET=${Y700_AP_SYSNET:-/sys/class/net}     # both overridable for test-ap-settle.sh only
 IF=${1:-$(sed -n 's/.*interface-name:\([^,;[:space:]]*\).*/\1/p' $LIVI_NM_CONF 2>/dev/null | head -1)}
 IF=${IF:-wlp1s0}; MAX=${2:-10}
-ms() { echo $(( ($(date +%s%N) - $1) / 1000000 )); }
+mono_ms() { awk '{printf "%.0f\n", $1 * 1000}' /proc/uptime; }
+ms() { echo $(( $(mono_ms) - $1 )); }
 
 held() {
     [ -e "/run/wpa_supplicant/$IF" ] && return 0
@@ -39,7 +40,7 @@ held() {
 }
 
 let_go() {
-    local start=$(date +%s%N) waited
+    local start=$(mono_ms) waited
     while held; do
         if [ "$(ms $start)" -ge $((MAX * 1000)) ]; then
             echo "$IF still held by wpa_supplicant after ${MAX} s, going on anyway"
@@ -67,14 +68,17 @@ load_back() {
     sleep 1
     modprobe ath12k_wifi7 2>/dev/null
 }
-start=$(date +%s%N); err=
+start=$(mono_ms); err=
 modprobe -r ath12k_wifi7 ath12k 2>&1 | tr '\n' ' '
 if lsmod | grep -qE '^ath12k(_wifi7)? '; then
     # modprobe -r stops at the first module it cannot remove: ath12k_wifi7 can be gone while ath12k stays (10-19
-    # audit). Exiting here then left the tablet without wlp1s0.
-    load_back || err="; modprobe failed"
-    echo "ath12k is still loaded after modprobe -r, no firmware restart${err}"
-    exit 0
+    # audit). If ath12k_wifi7 is still loaded, wlp1s0 never went away so exiting early is safe; if we had to
+    # reload ath12k_wifi7, fall through to wait for $IF, udevadm settle, and nmcli unmanaged + let_go.
+    if lsmod | grep -q '^ath12k_wifi7 '; then
+        echo "ath12k is still loaded after modprobe -r, no firmware restart"
+        exit 0
+    fi
+    echo "ath12k_wifi7 unloaded while ath12k stayed; reloading driver and waiting for $IF"
 fi
 load_back || err="; modprobe failed"
 i=0

@@ -6,6 +6,7 @@
 Description=Y700 gamepad home key (%I)
 BindsTo=dev-input-%i.device
 After=dev-input-%i.device
+StartLimitIntervalSec=0
 
 [Service]
 ExecStart=/usr/local/bin/y700-padkeys /dev/input/%I

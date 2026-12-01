@@ -1,0 +1,69 @@
+#!/bin/sh
+# y700-lockscreen-sync [--check | --remove] (11-18): keeps the Gen5 lock screen (linux/lockscreen/) in place.
+# kscreenlocker_greet takes its lock screen from the Plasma/Shell package plasmashell uses (org.kde.plasma.desktop),
+# and a user copy of a package shadows the system one (wuji's way, Y700-linux desktop/lockscreen/install.sh):
+#   metadata.json and every top-level entry of contents/ except lockscreen: symlinks to the system package
+#   (plasmashell reads its shell through this copy too, so it keeps getting Plasma's own files, upgrades included);
+#   contents/lockscreen: a real copy of Plasma's, with /usr/local/share/y700-lockscreen/LockScreenUi.qml on top.
+# A Plasma upgrade can change the lockscreen files, or add a top-level entry the copy has no link for, which
+# plasmashell would then miss (the copy IS org.kde.plasma.desktop, so nothing falls back to the system one). So the
+# apt hook install.sh writes runs this after every dpkg run: the copy is built afresh next to the old one and the
+# two are swapped only when they differ. If our QML ever fails to load, the greeter shows its built-in fallback
+# locker (password field, hardware keyboard), never an open session; from ssh: loginctl unlock-session.
+#   (none)    build or refresh the copy; does nothing unless install.sh put the QML in place
+#   --check   prints LOCKSCREEN_OK | LOCKSCREEN_STALE: why | LOCKSCREEN_FOREIGN | LOCKSCREEN_OFF; changes nothing
+#   --remove  delete the copy (Plasma's lock screen again from the next lock)
+set -eu
+export LC_ALL=C
+QML=/usr/local/share/y700-lockscreen/LockScreenUi.qml
+S=/usr/share/plasma/shells/org.kde.plasma.desktop
+U=$(getent passwd 1000 | cut -d: -f1); H=$(getent passwd 1000 | cut -d: -f6)   # the desktop user (either tablet)
+[ -n "$U" ] && [ -d "$H" ] && [ -d "$S/contents/lockscreen" ] || { echo "LOCKSCREEN_STALE: no desktop user or no Plasma shell package"; exit 1; }
+P=$H/.local/share/plasma/shells
+D=$P/org.kde.plasma.desktop
+
+ours() { [ "$(readlink "$1/metadata.json" 2>/dev/null)" = "$S/metadata.json" ]; }   # a copy made here
+build() {
+    mkdir -p "$1/contents"
+    ln -s "$S/metadata.json" "$1/metadata.json"
+    for f in "$S"/contents/*; do [ "${f##*/}" = lockscreen ] || ln -s "$f" "$1/contents/"; done
+    cp -r "$S/contents/lockscreen" "$1/contents/lockscreen"
+    cp "$QML" "$1/contents/lockscreen/LockScreenUi.qml"
+}
+# what the copy is: every link and where it points, and the lockscreen files' contents
+sig() {
+    ( cd "$1" && find . -path ./contents/lockscreen -prune -o -printf '%p>%l\n' | sort \
+        && find contents/lockscreen -type f -exec sha256sum {} + | sort -k2 )
+}
+
+case "${1:-}" in
+--check)
+    if [ ! -e "$D" ]; then
+        if [ -f "$QML" ]; then echo "LOCKSCREEN_STALE: no user copy (run y700-lockscreen-sync)"; else echo LOCKSCREEN_OFF; fi
+        exit 0
+    fi
+    ours "$D" || { echo "LOCKSCREEN_FOREIGN: $D was not made here"; exit 0; }
+    [ -f "$QML" ] || { echo "LOCKSCREEN_STALE: a copy but no $QML (install.sh, or y700-lockscreen-sync --remove)"; exit 0; }
+    T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
+    build "$T/c"
+    if [ "$(sig "$T/c")" = "$(sig "$D")" ]; then echo LOCKSCREEN_OK
+    else echo "LOCKSCREEN_STALE: not Plasma's package plus our QML any more (run y700-lockscreen-sync)"; fi
+    ;;
+--remove)
+    if [ -e "$D" ]; then ours "$D" || { echo "REFUSED: $D was not made here"; exit 1; }; rm -rf "$D"; fi
+    echo REMOVED
+    ;;
+"")
+    [ -f "$QML" ] || exit 0
+    if [ -e "$D" ] && ! ours "$D"; then echo "REFUSED: $D was not made here" >&2; exit 1; fi
+    for p in "$H/.local" "$H/.local/share" "$H/.local/share/plasma" "$P"; do
+        [ -d "$p" ] || { mkdir "$p"; chown "$U": "$p"; }
+    done
+    N=$D.new.$$; rm -rf "$N"; build "$N"
+    if [ -e "$D" ] && [ "$(sig "$N")" = "$(sig "$D")" ]; then rm -rf "$N"; echo SYNC_SAME; exit 0; fi
+    chown -hR "$U": "$N"            # -h: the links themselves, never Plasma's files they point to
+    if [ -e "$D" ]; then mv "$D" "$D.old.$$"; mv "$N" "$D"; rm -rf "$D.old.$$"; else mv "$N" "$D"; fi
+    echo SYNC_OK
+    ;;
+*) echo "usage: y700-lockscreen-sync [--check | --remove]"; exit 2 ;;
+esac

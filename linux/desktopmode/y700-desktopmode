@@ -1,0 +1,410 @@
+#!/bin/bash
+# y700-desktopmode: a real mouse connected = the standard KDE desktop (KDE's own bottom panel; no status bar, no
+# pull-down strip, no dock, no task cards, no back gesture; the right edge opens the control centre), none = the
+# tablet UI. A real keyboard, or the desktop mode, keeps the on-screen keyboard from popping up by itself. Owner
+# 2026-11-24: 「连上键盘鼠标以后，直接回正常桌面模式 kde」; keyboard alone: no switch, only no pop-ups; RustDesk's fake
+# mouse never counts. 11-26: 「在桌面模式下，控制面板应该可以右侧侧滑呼出才对」. README「桌面模式」.
+#
+#   y700-desktopmode [apply [--force] [--login]]   settle (2 s without a device change), decide, switch. What the
+#                         udev kick runs (in a unit of its own each time) and the login unit (--force --login)
+#   y700-desktopmode kick       stamp a device change and start an apply in a unit of its own (y700-desktopmode-kick,
+#                         root, runs this as the desktop user when udev sees an input device come or go)
+#   y700-desktopmode status     what is connected, which mode is wanted, which one is up. Exit 0 they match,
+#                         1 they do not, 2 a switch is running, 3 no session
+#   y700-desktopmode devices    the devices that count, hardware masked as dev-N
+#   y700-desktopmode want       the decision alone ("desktop|tablet nopop=0|1"), no session needed
+#   y700-desktopmode off | on   off: the tablet UI whatever is connected, keyboard pop-ups as before; on: automatic
+#
+# Runs as the desktop user with the session's bus (XDG_RUNTIME_DIR, DBUS_SESSION_BUS_ADDRESS).
+# What counts (udev's own classification, not KWin's "pointer" flag: libinput gives the POINTER capability to every
+# keyboard with a scroll wheel, and the owner's Bluetooth keyboard has one, so KWin's own automatic tablet mode
+# switched on the keyboard alone):
+#   a mouse     an input node with ID_INPUT_MOUSE, _TOUCHPAD or _POINTINGSTICK
+#   a keyboard  an input node with ID_INPUT_KEYBOARD (letters), on a device that has no mouse node: many mice carry
+#               a keyboard interface for their extra buttons (the owner's does), and a keyboard with a touchpad is a
+#               mouse here (the desktop mode, which keeps the pop-ups off anyway)
+#   one device  all nodes under the same USB device, else the same HID device (one per Bluetooth connection)
+#   a gamepad   a device with an ID_INPUT_JOYSTICK node counts as nothing (a DualSense's touchpad is no desk mouse)
+#   never       nodes right under devices/virtual/input: uinput (RustDesk's mouse and keyboard, fcitx5-osk's key
+#               helper, y700 vtouch / ftouch, the G9 pad's clone) and parentless drivers (the touch screen, the
+#               pen). Bluetooth HID is uhid, devices/virtual/misc/uhid/..., and counts. Names of known software
+#               devices are skipped too, should one ever get a parent.
+# Test seams (tests/): Y700_DM_SYS (sysfs root), Y700_DM_UDEVDATA (udev's database), Y700_DM_SVC (a program taking
+# start|stop|restart|is-active|is-enabled UNIT in place of systemctl --user), Y700_DM_NOSYSTEMD=1 (kick runs apply
+# in the background, its output to Y700_DM_LOG), Y700_DM_DEBOUNCE (seconds, default 2).
+set -u
+SELF=$(readlink -f "$0")
+SYS=/sys                                      # scan() resolves it again each time (a test tree may be swapped)
+UDEVDATA=${Y700_DM_UDEVDATA:-/run/udev/data}
+DEBOUNCE=${Y700_DM_DEBOUNCE:-2}
+RT=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}
+ST=$RT/y700-desktopmode                       # lock, kick / done stamps, mode, keyboards (gone at logout: fine)
+# kept across logins: disabled (y700-desktopmode off), plugins-off (the KWin plugins the desktop mode switched off),
+# stage-off (it switched Stage Manager off): a reboot in the desktop mode still gets them back in the tablet UI
+CONF=${XDG_CONFIG_HOME:-$HOME/.config}/y700-desktopmode
+OSKFLAG=$RT/y700-osk.noauto                   # y700-osk reads it (linux/osk/src/osk.cpp autoShowOff)
+EDGE=y700-edge                                # KWin script (control centre): side edges = back; its desktop mode:
+                                              # the right edge = the control centre (kwinrc Script-y700-edge Desktop)
+FX=y700-taskswitcher                          # KWin effect: bottom edge swipe = the task cards (Meta+C, pad)
+BAR=y700-shellbar.service                     # status bar, top pull-down strip, dock, banners, notification server
+SHELLU=plasma-plasmashell.service
+KLIP=y700-klipper.service                     # Klipper without a panel; the panel's clipboard runs its own
+HUD=y700-hud-overlay.service                  # performance sampler
+HUDPILL=y700-hud-pill.service                 # standalone centered floating HUD pill for KDE Desktop Mode
+
+log() { echo "y700-desktopmode: $*"; }
+
+# ---------------- devices ----------------
+fake_name() {
+    case "$1" in *RustDesk*|*mouce*|*fcitx5*|*y700*|*vtouch*|*ftouch*|*ydotool*|*KWin*) return 0 ;; esac
+    return 1
+}
+has_prop() { grep -qx "E:$2=1" "$1" 2>/dev/null; }      # udev's database: E:KEY=VALUE lines
+phys() {   # the physical device of input device $1: its USB device, else its HID device, else itself
+    local p=$1 hid= sub
+    while [ "${#p}" -gt "${#SYS}" ] && [ "$p" != "$SYS/devices" ]; do
+        sub=$(readlink "$p/subsystem" 2>/dev/null); sub=${sub##*/}
+        if [ "$sub" = usb ] && grep -qx 'DEVTYPE=usb_device' "$p/uevent" 2>/dev/null; then echo "$p"; return; fi
+        [ "$sub" = hid ] && [ -z "$hid" ] && hid=$p
+        p=${p%/*}
+    done
+    echo "${hid:-$1}"
+}
+scan() {   # MICE, KEYBOARDS (physical devices), DETAIL (one masked line each)
+    MICE=0; KEYBOARDS=0; DETAIL=
+    SYS=$(readlink -f "${Y700_DM_SYS:-/sys}")   # canonical, like the device paths it is compared with
+    local -A gm=() gk=() gj=() gb=()
+    local ev dev name db g m k j n=0 kind
+    for ev in "$SYS"/class/input/event*; do
+        [ -e "$ev/dev" ] || continue
+        dev=$(readlink -f "$ev/device") || continue
+        case "$dev" in "$SYS"/devices/virtual/input/input*) continue ;; esac
+        name=$(cat "$dev/name" 2>/dev/null)
+        fake_name "$name" && continue
+        db=$UDEVDATA/c$(cat "$ev/dev")
+        m=0; k=0; j=0
+        if has_prop "$db" ID_INPUT_MOUSE || has_prop "$db" ID_INPUT_TOUCHPAD || has_prop "$db" ID_INPUT_POINTINGSTICK; then m=1; fi
+        has_prop "$db" ID_INPUT_KEYBOARD && k=1
+        has_prop "$db" ID_INPUT_JOYSTICK && j=1
+        [ $m = 1 ] || [ $k = 1 ] || [ $j = 1 ] || continue
+        g=$(phys "$dev")
+        [ $m = 1 ] && gm[$g]=1
+        [ $k = 1 ] && gk[$g]=1
+        [ $j = 1 ] && gj[$g]=1
+        case "$dev" in */uhid/*) gb[$g]=bluetooth ;; */usb[0-9]*) gb[$g]=usb ;; *) gb[$g]=other ;; esac
+    done
+    for g in $(printf '%s\n' "${!gm[@]}" "${!gk[@]}" "${!gj[@]}" | sort -u); do
+        n=$((n + 1))
+        if [ -n "${gj[$g]:-}" ]; then
+            # a gamepad: its touchpad (DualSense, DS4) or mouse mode is not a desk mouse, its keys no keyboard
+            DETAIL+="dev-$n gamepad ${gb[$g]} (not counted)"$'\n'; continue
+        fi
+        if [ -n "${gm[$g]:-}" ]; then
+            MICE=$((MICE + 1)); kind=mouse; [ -n "${gk[$g]:-}" ] && kind="mouse(+keys)"
+        else
+            KEYBOARDS=$((KEYBOARDS + 1)); kind=keyboard
+        fi
+        DETAIL+="dev-$n $kind ${gb[$g]}"$'\n'
+    done
+}
+decide() {   # WANT (desktop|tablet), NOPOP (1 = the on-screen keyboard does not pop up by itself), WHY
+    scan
+    if [ -e "$CONF/disabled" ]; then
+        WANT=tablet; NOPOP=0; WHY="switched off (y700-desktopmode on to undo)"
+    elif [ "$MICE" -gt 0 ]; then
+        WANT=desktop; NOPOP=1; WHY="$MICE mouse, $KEYBOARDS keyboard"
+    else
+        WANT=tablet; NOPOP=0; [ "$KEYBOARDS" -gt 0 ] && NOPOP=1; WHY="no mouse, $KEYBOARDS keyboard"
+    fi
+}
+
+# ---------------- the session ----------------
+bus() { busctl --user --timeout=5 "$@" 2>/dev/null; }
+has_name() { bus status "$1" >/dev/null; }
+owner() { bus status "$1" | sed -n 's/^Comm=//p'; }
+notif_is() { [ "$(owner org.freedesktop.Notifications)" = "$1" ]; }
+notif_not() { ! notif_is "$1"; }
+no_name() { ! has_name "$1"; }
+svc() {   # 9>&-: apply's lock is fd 9, and whatever this starts must not keep it (a held lock = no switch ever again)
+    if [ -n "${Y700_DM_SVC:-}" ]; then "$Y700_DM_SVC" "$@" 9>&-
+    else case $1 in is-active|is-enabled) systemctl --user --quiet "$@" 9>&- ;; *) systemctl --user "$@" 9>&- ;; esac
+    fi
+}
+waitfor() {   # waitfor SECONDS CMD...: until CMD succeeds, every 0.2 s
+    local n=$(( $1 * 5 )); shift
+    until "$@"; do n=$((n - 1)); [ $n -gt 0 ] || return 1; sleep 0.2; done
+}
+kwin_tablet() { bus get-property org.kde.KWin /org/kde/KWin org.kde.KWin.TabletModeManager tabletMode | awk '{print $2}'; }
+tm_is() { [ "$(kwin_tablet)" = "$1" ]; }
+script_loaded() { [ "$(bus call org.kde.KWin /Scripting org.kde.kwin.Scripting isScriptLoaded s "$1")" = "b true" ]; }
+effect_loaded() { [ "$(bus call org.kde.KWin /Effects org.kde.kwin.Effects isEffectLoaded s "$1")" = "b true" ]; }
+kwin_enabled() { [ "$(kreadconfig6 --file kwinrc --group Plugins --key "$1Enabled")" = true ]; }
+kwin_enable() { kwriteconfig6 --file kwinrc --group Plugins --key "$1Enabled" "$2"; }
+off_list() { cat "$CONF/plugins-off" 2>/dev/null; }
+stage_active() { [ "$(kreadconfig6 --file kwinrc --group Script-y700-stage --key Active)" = true ]; }
+shortcut() { bus call org.kde.kglobalaccel /component/kwin org.kde.kglobalaccel.Component invokeShortcut s "$1" >/dev/null; }
+edge_here() {   # y700-edge installed (where KWin looks: XDG_DATA_HOME, then XDG_DATA_DIRS) and not switched off by hand
+    kwin_enabled $EDGE || return 1
+    local d IFS=:
+    for d in ${XDG_DATA_HOME:-$HOME/.local/share} ${XDG_DATA_DIRS:-/usr/local/share:/usr/share}; do
+        [ -f "$d/kwin/scripts/$EDGE/metadata.json" ] && return 0
+    done
+    return 1
+}
+edge_desk() { [ "$(kreadconfig6 --file kwinrc --group Script-$EDGE --key Desktop)" = true ]; }
+edge_mode() {   # y700-edge in mode $1: desktop = the right edge opens the control centre, tablet = both edges back
+    edge_here || return 0
+    local v=false changed=0; [ "$1" = desktop ] && v=true
+    if [ "$(kreadconfig6 --file kwinrc --group Script-$EDGE --key Desktop)" != $v ]; then
+        kwriteconfig6 --file kwinrc --group Script-$EDGE --key Desktop $v     # what it reads when it (re)loads
+        changed=1
+    fi
+    if script_loaded $EDGE; then
+        shortcut $EDGE-$1          # the loaded one switches at once (nothing happens when it is so already)
+    else
+        bus call org.kde.KWin /Scripting org.kde.kwin.Scripting start >/dev/null   # rereads kwinrc, loads it
+        waitfor 3 script_loaded $EDGE || { log "WARN: $EDGE did not load"; return 0; }
+        changed=1
+    fi
+    [ $changed = 0 ] || log "side edges: $([ "$1" = desktop ] && echo 'the right edge opens the control centre' || echo 'back')"
+}
+plasma() { bus call org.kde.plasmashell /PlasmaShell org.kde.PlasmaShell evaluateScript s "$1"; }
+plasma_n() {   # a number the script prints; busctl shows the reply as: s "3\n" (an error is text, no number first)
+    local r; r=$(plasma "print($1)") || return 1
+    [[ $r =~ ^s\ \"([0-9]+) ]] && echo "${BASH_REMATCH[1]}"
+}
+panels() { plasma_n 'panels().length'; }
+panels_ge1() { [ "$(panels)" -ge 1 ] 2>/dev/null; }
+# plasmashell takes its D-Bus name before it has loaded its layout: until a desktop containment exists, panels()
+# says 0 also when the config has a panel, and a panel added then would be a second one
+shell_ready() { [ "$(plasma_n 'desktops().length')" -ge 1 ] 2>/dev/null; }
+ensure_shell() {
+    if ! has_name org.kde.plasmashell; then
+        svc is-active $SHELLU || { svc start $SHELLU; log "plasmashell started"; }
+    fi
+    waitfor 30 shell_ready || { log "WARN: plasmashell has no desktop 30 s on (not up, or evaluateScript refused)"; return 1; }
+}
+set_tabletmode() {   # on | off: KWin's TabletModeManager, written with --notify (KWin re-reads it only on that signal)
+    local want=true; [ "$1" = off ] && want=false
+    tm_is $want && [ "$(kreadconfig6 --file kwinrc --group Input --key TabletMode)" = "$1" ] && return 0
+    # the same value again sends no change signal: KWin missed one (written without --notify), go through the default
+    [ "$(kreadconfig6 --file kwinrc --group Input --key TabletMode)" = "$1" ] && kwriteconfig6 --file kwinrc --group Input --key TabletMode --delete --notify
+    kwriteconfig6 --file kwinrc --group Input --key TabletMode "$1" --notify
+    if waitfor 3 tm_is $want; then log "KWin tablet mode $1"; else log "WARN: KWin still says tabletMode=$(kwin_tablet) after TabletMode=$1"; fi
+}
+
+# ---------------- the two modes (each step only when it is not so already: a run with nothing to do logs nothing) ----------------
+to_desktop() {
+    set_tabletmode off
+    # Stage Manager the way the control centre's tile does it (Active in kwinrc, then the shortcut); stage-off says
+    # it was us, so the tablet UI turns it back on (and only then)
+    if stage_active; then
+        : > "$CONF/stage-off"
+        kwriteconfig6 --file kwinrc --group Script-y700-stage --key Active false
+        shortcut y700-stage-off; log "Stage Manager off for the desktop mode (back with the tablet UI)"
+    fi
+    # the bottom edge (task cards): kwinrc's Enabled to false as well, not only unloaded: KWin's reconfigure
+    # (installers, System Settings) loads every enabled plugin that is not loaded, and would bring it back here
+    if kwin_enabled $FX; then
+        off_list | grep -qx "$FX" || echo "$FX" >> "$CONF/plugins-off"
+        kwin_enable $FX false
+    fi
+    if effect_loaded $FX; then
+        bus call org.kde.KWin /Effects org.kde.kwin.Effects unloadEffect s $FX >/dev/null
+        log "bottom edge (task cards) off: $FX unloaded"
+    fi
+    # the side edges stay, in y700-edge's desktop mode (11-26). Before, this unloaded y700-edge as well (in
+    # plugins-off, Enabled false): a desktop mode from then gets it enabled again here
+    if off_list | grep -qx "$EDGE"; then
+        kwin_enable $EDGE true
+        off_list | grep -vx "$EDGE" > "$CONF/plugins-off.new"; mv -f "$CONF/plugins-off.new" "$CONF/plugins-off"
+        [ -s "$CONF/plugins-off" ] || rm -f "$CONF/plugins-off"
+    fi
+    edge_mode desktop
+    # the panel's clipboard applet runs Klipper itself (same library, same history file)
+    if svc is-active $KLIP; then svc stop $KLIP; log "y700-klipper stopped (the panel's clipboard takes over)"; fi
+    # the shellbar goes BEFORE the panel comes: both take org.freedesktop.Notifications for good (libnotificationmanager:
+    # ReplaceExistingService + DontAllowReplacement, no retry), so the panel's notifications applet must find it free
+    if svc is-active $BAR; then
+        svc stop $BAR
+        waitfor 5 notif_not y700-shellbar || log "WARN: the notification server is still the shellbar's"
+        log "y700-shellbar stopped (status bar, pull-down strip, dock, banners)"
+    fi
+    ensure_shell || return 1
+    local n; n=$(panels) || { log "WARN: plasmashell does not answer evaluateScript: no panel"; return 1; }
+    if [ "$n" = 0 ]; then
+        plasma 'loadTemplate("org.kde.plasma.desktop.defaultPanel")' >/dev/null
+        if waitfor 10 panels_ge1; then log "KDE panel added (Plasma's default panel template)"; else log "WARN: no panel after loadTemplate"; fi
+    fi
+    # a login with the panel still in the layout (logged out in the desktop mode): plasmashell's panel and the
+    # shellbar / y700-klipper raced at login and lost; neither applet retries, so restart plasmashell now that both
+    # names are free.
+    if ! waitfor 10 notif_is plasmashell || [ "$(owner org.kde.klipper)" != plasmashell ]; then
+        log "notifications='$(owner org.freedesktop.Notifications)' klipper='$(owner org.kde.klipper)', not plasmashell: restarting plasmashell"
+        svc restart $SHELLU
+        ensure_shell || return 1
+        waitfor 10 notif_is plasmashell || log "WARN: notifications are with '$(owner org.freedesktop.Notifications)', not plasmashell"
+        [ "$(owner org.kde.klipper)" = plasmashell ] || log "WARN: org.kde.klipper is with '$(owner org.kde.klipper)', not plasmashell"
+    fi
+    if svc is-active $HUD && ! svc is-active $HUDPILL; then
+        svc start $HUDPILL && log "y700-hud-pill started (floating HUD for KDE desktop mode)"
+    fi
+}
+to_tablet() {
+    set_tabletmode on
+    if svc is-active $HUDPILL; then
+        svc stop $HUDPILL
+        log "y700-hud-pill stopped (y700-shellbar takes over)"
+    fi
+    local n own
+    # Wait for plasmashell's desktop layout before asking panels(): early in login plasmashell holds its D-Bus name
+    # while panels() still says 0, which would leave a stale desktop panel overlapping y700-shellbar.
+    if has_name org.kde.plasmashell || svc is-active $SHELLU; then
+        ensure_shell || true
+    fi
+    n=$(panels)
+    if [ -n "$n" ] && [ "$n" -gt 0 ]; then
+        plasma 'panels().forEach(function (p) { p.remove(); })' >/dev/null
+        log "KDE panel removed ($n)"
+    fi
+    # plasmashell keeps the notification server (and the panel clipboard's org.kde.klipper) once it has it, panel
+    # gone or not, and neither the shellbar nor y700-klipper retries: stop plasmashell, start (or restart) the
+    # shellbar, wait until it has the name, start plasmashell again
+    own=$(owner org.freedesktop.Notifications)
+    if [ "$own" = plasmashell ] || [ "$(owner org.kde.klipper)" = plasmashell ]; then
+        svc stop $SHELLU
+        waitfor 10 notif_not plasmashell
+        waitfor 5 no_name org.kde.klipper
+        log "plasmashell stopped to hand the notification server and the clipboard back"
+        own=$(owner org.freedesktop.Notifications)
+    fi
+    if [ "$own" != y700-shellbar ]; then
+        if svc is-active $BAR; then svc restart $BAR; else svc start $BAR; fi
+        if waitfor 10 notif_is y700-shellbar; then log "y700-shellbar up, with the notification server"
+        else log "WARN: y700-shellbar started but the notifications are with '$(owner org.freedesktop.Notifications)'"; fi
+    fi
+    svc is-active $BAR || { svc start $BAR; log "y700-shellbar started"; }
+    ensure_shell
+    if svc is-enabled $KLIP && ! svc is-active $KLIP; then
+        # y700-klipper exits when org.kde.klipper is taken: the panel's clipboard (gone with the plasmashell restart)
+        if waitfor 5 no_name org.kde.klipper; then svc start $KLIP; log "y700-klipper started"
+        else log "WARN: org.kde.klipper is still '$(owner org.kde.klipper)''s: y700-klipper not started"; fi
+    fi
+    # what the desktop mode switched off, back on (not what was off before it, nor what is not installed)
+    local p left=
+    for p in $(off_list); do kwin_enable $p true; done
+    for p in $(off_list); do
+        if [ $p = $EDGE ]; then
+            # Scripting.start() rereads kwinrc and loads every enabled script not loaded (the loaded ones stay)
+            script_loaded $p || bus call org.kde.KWin /Scripting org.kde.kwin.Scripting start >/dev/null
+            if waitfor 3 script_loaded $p; then log "side edges (back) on: $p loaded"; else log "WARN: $p did not load"; left+="$p "; fi
+        else
+            effect_loaded $p || bus call org.kde.KWin /Effects org.kde.kwin.Effects loadEffect s $p >/dev/null
+            if waitfor 3 effect_loaded $p; then log "bottom edge (task cards) on: $p loaded"; else log "WARN: $p did not load"; left+="$p "; fi
+        fi
+    done
+    # kwinrc says enabled again either way: a plugin that did not load now loads at the next login
+    rm -f "$CONF/plugins-off"
+    [ -z "$left" ] || log "WARN: not loaded now, loads at the next login: $left"
+    edge_mode tablet
+    if [ -e "$CONF/stage-off" ]; then
+        rm -f "$CONF/stage-off"
+        kwriteconfig6 --file kwinrc --group Script-y700-stage --key Active true
+        shortcut y700-stage-on; log "Stage Manager back on"
+    fi
+}
+osk_flag() {   # after the mode: the flag, and a keyboard (or mouse+keys/desktop mode) puts a popped-up OSK away
+    local prev now_nopop; prev=$(cat "$ST/nopop" 2>/dev/null || echo 0)
+    now_nopop=$NOPOP
+    echo "$now_nopop" > "$ST/nopop"
+    echo "$KEYBOARDS" > "$ST/keyboards"
+    if [ "$NOPOP" = 1 ]; then
+        [ -e "$OSKFLAG" ] || { : > "$OSKFLAG"; log "on-screen keyboard: no pop-ups ($WHY)"; }
+        if [ "$prev" = 0 ] && has_name fyi.y700.Osk; then
+            bus call fyi.y700.Osk /Osk fyi.y700.Osk hide >/dev/null && log "on-screen keyboard put away ($WHY)"
+        fi
+    elif [ -e "$OSKFLAG" ]; then
+        rm -f "$OSKFLAG"; log "on-screen keyboard: pops up again ($WHY)"
+    fi
+}
+switch_once() {
+    decide
+    local was t0 rc=0; was=$(cat "$ST/mode" 2>/dev/null || echo none); t0=$(date +%s%N)
+    if [ "$WANT" = desktop ]; then to_desktop || rc=$?; else to_tablet || rc=$?; fi
+    osk_flag
+    if [ "$rc" != 0 ]; then
+        log "WARN: switch to $WANT failed (rc=$rc); keeping mode=$was"
+        return "$rc"
+    fi
+    echo "$WANT" > "$ST/mode"
+    [ "$was" = "$WANT" ] || log "mode $was -> $WANT ($WHY), $(( ($(date +%s%N) - t0) / 1000000 )) ms"
+}
+
+# ---------------- runs ----------------
+apply() {
+    local force=0 wait=20 a s
+    for a in "$@"; do case $a in --force) force=1 ;; --login) wait=90 ;; esac; done
+    mkdir -p "$ST" "$CONF"
+    exec 9>"$ST/lock"
+    flock -w 180 9 || { log "the lock stayed taken for 180 s: this run gives up"; return 1; }
+    while :; do
+        s=$(cat "$ST/kick" 2>/dev/null)
+        # a run that finished after this change saw it: nothing new (one apply per kick queues on the lock)
+        [ $force = 1 ] || [ "$s" != "$(cat "$ST/done" 2>/dev/null)" ] || return 0
+        force=0
+        sleep "$DEBOUNCE"
+        [ "$(cat "$ST/kick" 2>/dev/null)" = "$s" ] || continue     # still changing (Bluetooth): the last state wins
+        waitfor $wait has_name org.kde.KWin || { log "no KWin on the session bus: nothing done"; return 3; }
+        switch_once || return $?
+        printf '%s' "$s" > "$ST/done"
+    done
+}
+kick() {
+    mkdir -p "$ST"; date +%s%N > "$ST/kick"
+    if [ -n "${Y700_DM_NOSYSTEMD:-}" ]; then
+        setsid "$SELF" apply >> "${Y700_DM_LOG:-/dev/null}" 2>&1 < /dev/null &
+    else
+        systemd-run --user --no-block --collect --quiet -p SyslogIdentifier=y700-desktopmode \
+            --description="y700-desktopmode: an input device came or went" "$SELF" apply
+    fi
+}
+current() {   # NOW (tablet|desktop|mixed) and PARTS, from what is up
+    local tm sb np ed fx nf
+    tm=$(kwin_tablet); np=$(panels || echo '?'); nf=$(owner org.freedesktop.Notifications)
+    svc is-active $BAR && sb=on || sb=off
+    if script_loaded $EDGE; then edge_desk && ed=right || ed=back; else ed=off; fi   # right: its desktop mode
+    effect_loaded $FX && fx=on || fx=off
+    local off; off=$(off_list | tr '\n' ' '); off=${off% }
+    PARTS="kwin-tablet=${tm:-?} shellbar=$sb panels=$np edge=$ed cards=$fx notifications=${nf:-none} plugins-off=${off:-none}"
+    # each gesture loaded when kwinrc enables it (not installed or switched off by hand: not asked for), the tablet UI
+    # with none left switched off; y700-edge in the mode that goes with it
+    local et=off ed_=off ft=off; edge_here && { et=back; ed_=right; }; kwin_enabled $FX && ft=on
+    if [ "$tm" = true ] && [ $sb = on ] && [ "$np" = 0 ] && [ $ed = $et ] && [ $fx = $ft ] && [ -z "$off" ] \
+       && [ "$nf" = y700-shellbar ]; then NOW=tablet
+    elif [ "$tm" = false ] && [ $sb = off ] && [ "$np" != '?' ] && [ "$np" -ge 1 ] && [ $ed = $ed_ ] && [ $fx = off ]; then NOW=desktop
+    else NOW=mixed; fi
+}
+status() {
+    has_name org.kde.KWin || { echo "no session (no KWin on the bus)"; return 3; }
+    decide; current
+    local busy=no; mkdir -p "$ST"; exec 9>"$ST/lock"; flock -n 9 || busy=yes
+    local osk=no; [ -e "$OSKFLAG" ] && osk=yes
+    echo "devices: $MICE mouse, $KEYBOARDS keyboard$([ -e "$CONF/disabled" ] && echo '; switched off (y700-desktopmode on)')"
+    echo "want: $WANT (on-screen keyboard pop-ups $([ $NOPOP = 1 ] && echo off || echo on))"
+    echo "now: $NOW ($PARTS osk-noauto=$osk)"
+    echo "switching: $busy"
+    [ $busy = yes ] && return 2
+    [ "$NOW" = "$WANT" ] && [ $osk = $([ $NOPOP = 1 ] && echo yes || echo no) ] && return 0
+    return 1
+}
+
+case ${1:-apply} in
+    apply) shift; apply "$@" ;;
+    kick) kick ;;
+    status) status ;;
+    devices) scan; printf '%s' "$DETAIL"; echo "$MICE mouse, $KEYBOARDS keyboard" ;;
+    want) decide; echo "$WANT nopop=$NOPOP" ;;     # tests, checklist: the decision alone, no session needed
+    off) mkdir -p "$CONF"; : > "$CONF/disabled"; log "switched off: the tablet UI whatever is connected"; apply --force ;;
+    on) rm -f "$CONF/disabled"; log "switched on: a real mouse = the KDE desktop"; apply --force ;;
+    *) echo "usage: y700-desktopmode [apply [--force] [--login] | kick | status | devices | off | on]" >&2; exit 2 ;;
+esac

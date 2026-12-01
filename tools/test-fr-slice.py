@@ -96,6 +96,9 @@ RE_SEL = re.compile(r"^== selected run:[^\n]*\n(MARK [^\n]*)\n(MARK [^\n]*)\n", 
 
 
 def ground_truth():
+    if not RUNS.is_dir():
+        print("SKIP ground-truth: %s not present (archived in archive/pre-reorg-20261201)" % RUNS)
+        return
     full, partial = 0, 0
     for sp in sorted(RUNS.glob("*/summary.txt")):
         txt = sp.read_text(encoding="utf-8", errors="replace")

@@ -21,8 +21,11 @@ while [ $i -lt 48 ]; do
 		cfg=$(pw-metadata 0 default.configured.audio.sink 2>/dev/null | grep -o '"name":"[^"]*"' | cut -d'"' -f4 | sort -u)
 		case "$cfg" in
 		*"$NL"*) ;;                               # still moving (see the header)
-		"$TUNED") echo "tuned sink is the default after $((i / 4)).$((i % 4 * 25)) s"; exit 0 ;;
-		"" | effect_input.speakers | *HiFi__Speaker__sink) ;;      # boot dance: the guard is about to fix it
+		"$TUNED")
+			if [ "$(pactl get-default-sink 2>/dev/null)" = "$TUNED" ]; then
+				echo "tuned sink is the default after $((i / 4)).$((i % 4 * 25)) s"; exit 0
+			fi ;;
+		"" | effect_input.speakers | effect_input.speaker_plus* | *HiFi__Speaker__sink) ;;      # boot dance: the guard is about to fix it
 		bluez_output.* | alsa_output.usb-*)       # headphones chosen last time: kept if connected, else the guard
 			pactl list sinks short 2>/dev/null | awk -v s="$cfg" '$2 == s {f = 1} END {exit !f}' &&
 				{ echo "owner's headphones '$cfg' kept"; exit 0; } ;;      # puts the tuned sink back: wait for it

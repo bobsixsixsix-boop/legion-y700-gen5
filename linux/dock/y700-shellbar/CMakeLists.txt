@@ -37,8 +37,8 @@ if(NOT WLBLUR_DIR)
         set(WLBLUR_DIR /usr/local/src/y700-control-center)
     endif()
 endif()
-if(NOT EXISTS ${WLBLUR_DIR}/src/wlblur.cpp OR NOT EXISTS ${WLBLUR_DIR}/protocol/blur.xml)
-    message(FATAL_ERROR "no src/wlblur.cpp + protocol/blur.xml under ${WLBLUR_DIR}: pass -DWLBLUR_DIR=<the y700-control-center sources>")
+if(NOT EXISTS ${WLBLUR_DIR}/src/wlblur.cpp OR NOT EXISTS ${WLBLUR_DIR}/src/tray.cpp OR NOT EXISTS ${WLBLUR_DIR}/protocol/blur.xml)
+    message(FATAL_ERROR "no src/wlblur.cpp + src/tray.cpp + protocol/blur.xml under ${WLBLUR_DIR}: pass -DWLBLUR_DIR=<the y700-control-center sources>")
 endif()
 set(BLUR_XML ${WLBLUR_DIR}/protocol/blur.xml)
 add_custom_command(OUTPUT blur-client-protocol.h blur-protocol.c
@@ -46,7 +46,10 @@ add_custom_command(OUTPUT blur-client-protocol.h blur-protocol.c
     COMMAND ${WAYLAND_SCANNER} private-code ${BLUR_XML} blur-protocol.c
     DEPENDS ${BLUR_XML})
 
-add_executable(y700-shellbar src/main.cpp src/shell.cpp src/status.cpp src/apps.cpp src/hud.cpp ${WLBLUR_DIR}/src/wlblur.cpp
+# the status bar's background apps (src/background.cpp, 11-15) use the control centre's tray host the same way:
+# its src/tray.cpp, one copy of the code
+add_executable(y700-shellbar src/main.cpp src/shell.cpp src/status.cpp src/apps.cpp src/hud.cpp src/background.cpp
+    src/uninstall.cpp ${WLBLUR_DIR}/src/wlblur.cpp ${WLBLUR_DIR}/src/tray.cpp
     ${CMAKE_CURRENT_BINARY_DIR}/blur-protocol.c ${CMAKE_CURRENT_BINARY_DIR}/blur-client-protocol.h)
 target_include_directories(y700-shellbar PRIVATE ${CMAKE_CURRENT_BINARY_DIR} ${WLBLUR_DIR}/src)
 # Qt6::GuiPrivate (qt6-base-private-dev): the qpa header that names a window's wl_surface, the one the blur objects

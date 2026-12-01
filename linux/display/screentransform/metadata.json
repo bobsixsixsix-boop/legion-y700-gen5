@@ -1,0 +1,11 @@
+{
+    "KPlugin": {
+        "Authors": [{ "Name": "y700" }],
+        "Category": "Appearance",
+        "Description": "KWin's rotation crossfade, fixed for wuji: an RGBA8 snapshot, no animation (instead of black) when a framebuffer is not usable.",
+        "EnabledByDefault": false,
+        "License": "GPL-2.0-or-later",
+        "Name": "y700 rotation animation"
+    },
+    "org.kde.kwin.effect": { "internal": true }
+}

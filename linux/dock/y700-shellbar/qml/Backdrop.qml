@@ -7,13 +7,13 @@
 import QtQuick
 import QtQuick.Window
 import Qt5Compat.GraphicalEffects
+import org.kde.kirigami as Kirigami
 
 Window {
     id: win
     required property var shellRoot
     visible: shellRoot.ready && (shell.stage || body.opacity > 0)
-    width: Screen.width
-    height: Screen.height
+    // Four-edge anchored layer-shell surface: let KWin's configure set width/height (Screen.width lags rotation).
     color: "transparent"
     flags: Qt.FramelessWindowHint
     title: "y700-stage-backdrop"
@@ -22,7 +22,8 @@ Window {
         id: body
         anchors.fill: parent
         opacity: shell.stage ? 1 : 0
-        Behavior on opacity { NumberAnimation { duration: 300; easing.type: Easing.BezierSpline; easing.bezierCurve: [0.33, 0, 0.67, 1, 1, 1] } }
+        // times the system's animation speed, as the stage's own KWin script is
+        Behavior on opacity { NumberAnimation { duration: 300 * Kirigami.Units.longDuration / 200; easing.type: Easing.BezierSpline; easing.bezierCurve: [0.33, 0, 0.67, 1, 1, 1] } }
 
         Rectangle { anchors.fill: parent; color: "#2a3346" }   // no wallpaper found, or not decoded yet
         Item {

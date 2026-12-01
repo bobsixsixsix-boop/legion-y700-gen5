@@ -1,0 +1,55 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# y700-firstboot: runs once on the target TB323FU's first Linux boot from a
+# prebuilt flashable image.
+#   1. Grows the root ext4 filesystem online to fill its partition (microSD or UFS).
+#   2. Updates /etc/fstab from image UUID= to the actual partition's PARTLABEL=.
+#   3. Ensures /etc/machine-id and /etc/ssh/ssh_host_* keys exist.
+#   4. Re-applies DT2W config (/etc/y700-dt2w.conf) if installed.
+set -euo pipefail
+
+STAMP=/var/lib/y700/firstboot-done
+[ ! -e "$STAMP" ] || exit 0
+
+log() { echo "y700-firstboot: $*"; }
+
+ROOT_DEV=$(findmnt -no SOURCE / || true)
+if [ -n "$ROOT_DEV" ] && [ -b "$ROOT_DEV" ]; then
+    log "growing root filesystem on $ROOT_DEV"
+    if resize2fs "$ROOT_DEV"; then
+        mkdir -p /var/lib/tb323fu
+        touch /var/lib/tb323fu/root-grown
+    else
+        log "WARN: resize2fs failed on $ROOT_DEV (continuing)"
+    fi
+
+    PARTLABEL=$(blkid -o value -s PARTLABEL "$ROOT_DEV" 2>/dev/null || true)
+    if [[ "$PARTLABEL" =~ ^[A-Za-z0-9._-]+$ ]]; then
+        log "setting /etc/fstab root to PARTLABEL=$PARTLABEL"
+        printf 'PARTLABEL=%s\t/\text4\tdefaults,noatime\t0\t1\n' "$PARTLABEL" > /etc/fstab.new
+        mv /etc/fstab.new /etc/fstab
+    fi
+else
+    log "WARN: could not resolve root block device ($ROOT_DEV)"
+fi
+
+if [ ! -s /etc/machine-id ]; then
+    log "initializing /etc/machine-id"
+    systemd-machine-id-setup || true
+fi
+
+if command -v ssh-keygen >/dev/null 2>&1; then
+    if ! ls /etc/ssh/ssh_host_*_key >/dev/null 2>&1; then
+        log "generating fresh SSH host keys"
+        ssh-keygen -A || true
+    fi
+fi
+
+if [ -x /usr/local/bin/y700-dt2w ]; then
+    /usr/local/bin/y700-dt2w apply || true
+fi
+
+mkdir -p /var/lib/y700
+date -u +"%Y-%m-%dT%H:%M:%SZ" > "$STAMP"
+sync
+log "completed"

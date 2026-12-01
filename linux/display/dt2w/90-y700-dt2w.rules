@@ -1,0 +1,2 @@
+# Persist Novatek NT36536 LPWG double-tap-to-wake setting (/etc/y700-dt2w.conf) across boots.
+ACTION=="add|bind|change", SUBSYSTEM=="spi", DRIVER=="NVT-ts-spi", TEST=="dt2w", RUN+="/usr/local/bin/y700-dt2w apply"

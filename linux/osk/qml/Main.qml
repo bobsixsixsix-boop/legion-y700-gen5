@@ -20,9 +20,9 @@ Window {
         property real off: osk.shown ? 0 : height + 24
         y: off
         opacity: osk.shown ? 1 : 0
-        Behavior on y { NumberAnimation { id: slideAnim; duration: osk.shown ? 260 : 200; easing.type: osk.shown ? Easing.BezierSpline : Easing.InCubic
+        Behavior on y { NumberAnimation { id: slideAnim; duration: osk.shown ? 260 : 190; easing.type: Easing.BezierSpline
                                           easing.bezierCurve: [0.32, 0.72, 0, 1, 1, 1] } }
-        Behavior on opacity { NumberAnimation { duration: 200 } }
+        Behavior on opacity { NumberAnimation { duration: 180; easing.type: Easing.OutCubic } }
         onYChanged: if (!osk.shown && y >= height) osk.hideDone()
 
         Keyboard {
@@ -64,6 +64,13 @@ Window {
     }
     Connections { target: kbd.prefs; function onFloatXChanged() { win.sync() } function onFloatYChanged() { win.sync() } }
     Connections { target: Theme; function onSkinChanged() { win.queueSync() } }
-    Connections { target: osk; function onShownChanged() { if (osk.shown) win.queueSync() } function onScreenChanged() { win.queueSync() } }
+    Connections {
+        target: osk
+        function onShownChanged() {
+            if (osk.shown) win.queueSync()
+            else if (slider.y >= slider.height) osk.hideDone()
+        }
+        function onScreenChanged() { win.queueSync() }
+    }
     Component.onCompleted: queueSync()
 }

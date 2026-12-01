@@ -1,7 +1,7 @@
 #!/bin/sh
 # /usr/local/bin/y700-carplay -- the desktop icon "CarPlay" (linux/carplay/livi/, 2026-10-17): wireless CarPlay and,
 # since 10-20, wireless Android Auto (LIVI's own; on in config.json, see install-livi.sh).
-# Runs LIVI 10.3.0 unmodified (/opt/livi -> /opt/livi-10.3.0, unpacked from the official arm64 AppImage) as the
+# Runs LIVI 10.5.0 unmodified (/opt/livi -> /opt/livi-10.5.0, unpacked from the official arm64 AppImage) as the
 # desktop user, and tidies up around it. Since 10.0.0 the AppImage's entry is the sh script LIVI, which execs
 # resources/core/livi-core; core starts the compositor and the Slint UI (livi-ui) itself. So $pid below is livi-core.
 #   before: the MFi authentication coprocessor (/dev/i2c-99, not part of this tree) must be up - LIVI's helper opens /dev/i2c-99 once, at its start. avahi-daemon is
@@ -20,8 +20,9 @@
 #           An empty LIVI_GST_SINK in the environment gives LIVI's own sink back.
 #           Before that, the iPhone's stream says colorimetry 1:3:7:1 (full-range BT.709, sRGB transfer), which the
 #           v4l2 decoder refuses outright: not-negotiated again, black (10-17 23:40, the real phone). LIVI_GST_PRELOAD
-#           loads y700-gst-colorimetry.so into gst-host, which has the parser say 1:3:5:1 instead (see its source).
-#           An empty LIVI_GST_PRELOAD in the environment leaves gst-host without it.
+#           loads y700-gst-colorimetry.so into livi-output (gst-host before 10.5.0), which has the parser say 1:3:5:1
+#           instead (see its source).
+#           An empty LIVI_GST_PRELOAD in the environment leaves livi-output without it.
 #           10.0.0's GStreamer brings its own libwayland-client (1.23), found first through its RUNPATH. The system
 #           Mesa's libEGL_mesa then fails to load (undefined wl_fixes_interface, new in 1.24), no GL element gets an
 #           EGLDisplay and the chain above stops at once: black again (10-23, the real phone). LIVI_GST_PRELOAD also
@@ -32,8 +33,8 @@
 #           link dropped once the access point is up, so LIVI asks it again (unstick below).
 # Log of the last two runs: ~/.cache/y700-carplay/livi.log (and .log.1).
 LIVI=/opt/livi/LIVI
-CORE=/opt/livi-10.3.0/resources/core/livi-core
-HELPER=/opt/livi-10.3.0/resources/driver/livi-helperd
+CORE=/opt/livi-10.5.0/resources/core/livi-core
+HELPER=/opt/livi-10.5.0/resources/driver/livi-helperd
 UNIT=livi-wifi-ap.service
 NM_CONF=/etc/NetworkManager/conf.d/99-livi-ap-unmanaged.conf
 IFACE=wlp1s0            # the hotspot's interface, wifiInterface in config.json (install-livi.sh)
@@ -104,7 +105,11 @@ if [ "$1" = --unstick ]; then         # by hand or from test-unstick.sh: --unsti
     exit 0
 fi
 
-# A second tap on the icon while it runs: LIVI is already on screen.
+# A second tap on the icon while it runs (or during the 3 s bring-up before livi-core starts):
+# serialize with a non-blocking flock so double-tapping cannot race startup or tear down AP on exit.
+LOCK="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/y700-carplay.lock"
+exec 9>"$LOCK"
+flock -n 9 || exit 0
 if pgrep -u "$(id -u)" -f "^$CORE" >/dev/null; then
     exit 0
 fi
@@ -160,6 +165,7 @@ cleanup() {
             nmcli connection reload
         fi'
     sudo -n systemctl stop avahi-daemon.service avahi-daemon.socket
+    [ -n "${Y700_CARPLAY_AUTH_UNIT:-}" ] && sudo -n systemctl stop "$Y700_CARPLAY_AUTH_UNIT"
 }
 
 export LIVI_GST_SINK="${LIVI_GST_SINK-glupload ! glcolorconvert ! gldownload ! waylandsink}"
@@ -196,21 +202,25 @@ refresh_follow() {
 # defaults) dims an idle panel and turns it off after 5 min without a touch - while driving nobody touches CarPlay for
 # that long (10-19). While the phone's frames come in, kde-inhibit holds a screen-saver and a power inhibition, which
 # PowerDevil honours ~5 s later: no dimming, no screen off, no lock, no sleep. When the phone leaves, the frames stop
-# and 12 s later the hold ends, so LIVI left open in a parked car does not keep the panel lit. The signal: gst-host
-# appends a line to its log every 5 s in which frames arrived (none without, LIVI's take_stats), a still picture
+# and 12 s later the hold ends, so LIVI left open in a parked car does not keep the panel lit. The signal: livi-output
+# (10.5.0's name for gst-host, its log output.log instead of gst-host.log) appends a line to its log every 5 s in
+# which frames arrived (none without, LIVI's take_stats), a still picture
 # included - "[cp_screen] recv" for the iPhone, "[feed] recv" for an Android phone (Android Auto's video reaches
-# gst-host through core's feed socket, 10-20 from 9.4.0's source); the log's mtime is all that is read, so both count.
+# livi-output through core's feed socket, 10-20 from 9.4.0's source); the log's mtime is all that is read, so both count.
 # An Android phone sends nothing while its picture is still, so its Android Auto session counts too (aa_session).
 # One sleep and one ss per 12 s, nothing else wakes.
 keep_awake() {
-    frames="${XDG_CONFIG_HOME:-$HOME/.config}/LIVI/log/gst-host.log"
-    stamp="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/y700-carplay-frames"
+    frames="${XDG_CONFIG_HOME:-$HOME/.config}/LIVI/log/output.log"
+    stamp="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/y700-carplay-frames.$$"
+    trap 'rm -f "$stamp"; exit 0' TERM INT
     if ! command -v kde-inhibit >/dev/null; then
         echo "[y700-carplay] keep-awake: no kde-inhibit, the panel may dim and go off"
         return
     fi
     while kill -0 "$pid" 2>/dev/null; do
-        : >"$stamp"; sleep 12
+        : >"$stamp"; sleep 12 &
+        wait $! || break
+        kill -0 "$pid" 2>/dev/null || break
         [ "$frames" -nt "$stamp" ] || aa_session || continue
         echo "[y700-carplay] keep-awake: phone frames or an Android Auto session, the panel stays on $(date +%T)"
         kde-inhibit --power --screenSaver "$0" --while-frames "$pid" "$frames" "$stamp" >/dev/null 2>&1
@@ -223,11 +233,16 @@ keep_awake() {
 PATH="/usr/local/lib/y700-carplay/bin:$PATH" "$LIVI" "$@" &
 pid=$!
 refresh_follow &
+pid_rf=$!
 keep_awake &
+pid_ka=$!
 unstick "$pid" "$LOGDIR/livi.log" &
+pid_us=$!
 trap 'kill -TERM $pid 2>/dev/null' INT TERM HUP
 rc=0
 while kill -0 $pid 2>/dev/null; do wait $pid; rc=$?; done
+kill -TERM $pid_rf $pid_ka $pid_us 2>/dev/null || true
+wait $pid_rf $pid_ka $pid_us 2>/dev/null || true
 echo "[y700-carplay] LIVI exited rc=$rc $(date '+%F %T')"
 cleanup
 exit $rc

@@ -2,8 +2,8 @@
     "KPackageStructure": "KWin/Script",
     "KPlugin": {
         "Id": "y700-edge",
-        "Name": "Y700 左右边缘返回手势",
-        "Description": "从屏幕左缘或右缘向内滑动 = 返回键（y700-control-center 发键：浏览器 Alt+←，其余 Esc）",
+        "Name": "Y700 左右边缘手势",
+        "Description": "平板界面：从屏幕左缘或右缘向内滑动 = 返回键（y700-control-center 发键：浏览器 Alt+←，其余 Esc）。桌面模式（y700-desktopmode）：右缘向内滑动叫出控制中心，左缘不管",
         "Authors": [
             {
                 "Name": "bobsixsixsix-boop",
@@ -11,7 +11,7 @@
             }
         ],
         "License": "GPL-3.0-or-later",
-        "Version": "2.0",
+        "Version": "2.1",
         "EnabledByDefault": true
     },
     "X-Plasma-API": "javascript"

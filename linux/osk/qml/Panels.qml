@@ -19,14 +19,31 @@ Item {
     function voiceText(t) { if (loader.item && loader.item.recognised) loader.item.recognised(t) }
     function voiceFailed(m) { if (loader.item && loader.item.failed) loader.item.failed(m) }
 
+    // Hold the loaded panel until its exit fade finishes (avoids a 1-frame vanish flash on close)
+    property string shownPanel: ""
+    Connections {
+        target: kb
+        function onPanelChanged() {
+            if (kb.panel !== "") {
+                panelCloseTimer.stop()
+                pp.shownPanel = kb.panel
+            } else {
+                panelCloseTimer.restart()
+            }
+        }
+    }
+    Timer { id: panelCloseTimer; interval: 140; onTriggered: if (kb.panel === "") pp.shownPanel = "" }
+
     Loader {
         id: loader
         anchors.fill: parent
-        active: kb.panel !== ""
-        opacity: status === Loader.Ready ? 1 : 0
-        Behavior on opacity { NumberAnimation { duration: 150; easing.type: Easing.OutCubic } }
+        active: pp.shownPanel !== ""
+        opacity: kb.panel !== "" && status === Loader.Ready ? 1 : 0
+        scale: kb.panel !== "" && status === Loader.Ready ? 1 : 0.98
+        Behavior on opacity { NumberAnimation { duration: 140; easing.type: Easing.OutCubic } }
+        Behavior on scale { NumberAnimation { duration: 140; easing.type: Easing.OutCubic } }
         sourceComponent: ({ toolbox: toolbox, feedback: feedback, clip: clip, edit: edit, emoji: emoji,
-                            sym: sym, cands: cands, layout: layoutPicker, voice: voice })[kb.panel] || null
+                            sym: sym, cands: cands, layout: layoutPicker, voice: voice })[pp.shownPanel] || null
     }
 
     function symPage() { return symCats[kb.symCat][1] }       // the debug hook picks symbols by index
@@ -305,10 +322,12 @@ Item {
                     width: pp.fl ? area.width : 3 * area.cw + 2 * pp.gap
                     height: pp.fl ? (area.height - pp.rowH - 2 * pp.gap) / 2 : area.height - pp.rowH - pp.gap
                     radius: 18 * pp.u; color: Theme.card
-                    Text { x: 16 * pp.u; y: 12 * pp.u; text: "触控板"; color: Theme.ink3; font.family: Theme.font; font.pixelSize: 14 * pp.u }
-                    Text { anchors.centerIn: parent; horizontalAlignment: Text.AlignHCenter; text: "划动手指移动光标\n长按拖动选取文本"
-                           color: Theme.ink3; font.family: Theme.font; font.pixelSize: 16 * pp.u; lineHeight: 1.4 }
-                    Rectangle { id: dot; width: 44 * pp.u; height: width; radius: width / 2; color: Theme.accSoft; visible: padArea.pressed
+                    readonly property bool selOn: padArea.sel || ed.selecting
+                    border.width: selOn ? 1.5 : 0; border.color: Theme.acc
+                    Text { x: 16 * pp.u; y: 12 * pp.u; text: parent.selOn ? "选取模式" : "触控板"; color: parent.selOn ? Theme.accInk : Theme.ink3; font.family: Theme.font; font.pixelSize: 14 * pp.u }
+                    Text { anchors.centerIn: parent; horizontalAlignment: Text.AlignHCenter; text: parent.selOn ? "拖动手指选取文本" : "划动手指移动光标\n长按拖动选取文本"
+                           color: parent.selOn ? Theme.accInk : Theme.ink3; font.family: Theme.font; font.pixelSize: 16 * pp.u; lineHeight: 1.4 }
+                    Rectangle { id: dot; width: 44 * pp.u; height: width; radius: width / 2; color: parent.selOn ? Theme.acc : Theme.accSoft; visible: padArea.pressed
                                 x: padArea.mouseX - width / 2; y: padArea.mouseY - height / 2 }
                     MouseArea {
                         id: padArea
@@ -322,6 +341,7 @@ Item {
                             while (Math.abs(e.y - ly) >= step * 2) { var d = e.y > ly; osk.keyCombo(d ? "Down" : "Up", (sel || ed.selecting) ? ["Shift"] : []); ly += d ? step * 2 : -step * 2; kb.haptic("B", "light") }
                         }
                         onReleased: hold.stop()
+                        onCanceled: hold.stop()
                         Timer { id: hold; interval: 450; onTriggered: { padArea.sel = true; kb.haptic("B", "medium"); kb.toast("拖动选取文本", "", 900) } }
                     }
                 }
@@ -343,6 +363,7 @@ Item {
                                 visible: modelData[0] !== "-"
                                 u: pp.u; anchors.fill: parent
                                 on: modelData[0] === "" && ed.selecting
+                                repeatOnHold: modelData[2] === "Left" || modelData[2] === "Right" || modelData[2] === "Up" || modelData[2] === "Down"
                                 Accessible.name: modelData[1]
                                 onTapped: modelData[0] === "" ? (ed.selecting = !ed.selecting) : ed.k(modelData[2])
                                 Image { visible: modelData[0] !== ""; anchors.centerIn: parent; width: 26 * pp.u; height: width
@@ -362,6 +383,8 @@ Item {
                         delegate: PBtn {
                             required property var modelData
                             u: pp.u; width: (area.width - 4 * pp.gap) / 5; height: pp.rowH
+                            sound: modelData[2] === "BackSpace" ? "del" : "tool"
+                            repeatOnHold: modelData[2] === "BackSpace"
                             onTapped: { osk.keyCombo(modelData[2], modelData[3]); if (modelData[2] === "c" || modelData[2] === "x") kb.toast(modelData[2] === "c" ? "已复制" : "已剪切", "", 900) }
                             Row {
                                 anchors.centerIn: parent; spacing: 8 * pp.u
@@ -472,9 +495,21 @@ Item {
                         required property var modelData
                         u: pp.u; width: parent.width; height: (sg.height - 12 * pp.u) / 3
                         def: ({ t: modelData[0] === "space" ? "space" : modelData[0], fn: true, send: modelData[0] === "enter" })
+                        Timer {
+                            id: symDelRep
+                            interval: 400; repeat: true
+                            onTriggered: { interval = 65; kb.click("del"); kb.haptic(pp.side(parent), "key"); kb.doDelete() }
+                            onRunningChanged: if (!running) interval = 400
+                        }
                         TapHandler {
                             gesturePolicy: TapHandler.WithinBounds
-                            onPressedChanged: { parent.down = pressed; if (pressed) { kb.click(modelData[0]); kb.haptic(pp.side(parent), "key") } }
+                            onPressedChanged: {
+                                parent.down = pressed
+                                if (pressed) {
+                                    kb.click(modelData[0]); kb.haptic(pp.side(parent), "key")
+                                    if (modelData[0] === "del") symDelRep.start()
+                                } else symDelRep.stop()
+                            }
                             onTapped: {
                                 if (modelData[0] === "del") kb.doDelete()
                                 else if (modelData[0] === "space") kb.typeText(" ")
@@ -519,8 +554,9 @@ Item {
                         color: ft.pressed ? Theme.cardP : "transparent"
                         Rectangle { anchors.right: parent.right; width: 1; height: parent.height; color: Theme.sep }
                         Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: Theme.sep }
-                        Text { anchors.centerIn: parent; text: modelData; color: index === 0 ? Theme.accInk : Theme.ink
-                               font.family: Theme.font; font.weight: index === 0 ? Font.Medium : Font.Normal; font.pixelSize: 22 * pp.u }
+                        readonly property bool hi: index === (osk.candidateCursor >= 0 ? osk.candidateCursor : 0)
+                        Text { anchors.centerIn: parent; text: modelData; color: parent.hi ? Theme.accInk : Theme.ink
+                               font.family: Theme.font; font.weight: parent.hi ? Font.Medium : Font.Normal; font.pixelSize: 22 * pp.u }
                         TapHandler { id: ft; gesturePolicy: TapHandler.ReleaseWithinBounds
                                      onPressedChanged: if (pressed) { kb.click("char"); kb.haptic(pp.side(parent), "key") }
                                      onTapped: osk.selectCandidate(index) }
@@ -539,9 +575,21 @@ Item {
                         def: ({ t: modelData[0] === "del" ? "del" : "try", fn: true })
                         Text { visible: modelData[1] !== ""; anchors.centerIn: parent; text: modelData[1]; color: Theme.ink
                                font.family: Theme.font; font.weight: Font.Medium; font.pixelSize: 19 * pp.u }
+                        Timer {
+                            id: candsDelRep
+                            interval: 400; repeat: true
+                            onTriggered: { interval = 65; kb.click("del"); kb.haptic(pp.side(parent), "key"); kb.doDelete() }
+                            onRunningChanged: if (!running) interval = 400
+                        }
                         TapHandler {
                             gesturePolicy: TapHandler.WithinBounds
-                            onPressedChanged: { parent.down = pressed; if (pressed) { kb.click("char"); kb.haptic(pp.side(parent), "key") } }
+                            onPressedChanged: {
+                                parent.down = pressed
+                                if (pressed) {
+                                    kb.click(modelData[0] === "del" ? "del" : "tool"); kb.haptic(pp.side(parent), "key")
+                                    if (modelData[0] === "del") candsDelRep.start()
+                                } else candsDelRep.stop()
+                            }
                             onTapped: {
                                 switch (modelData[0]) {
                                 case "close": kb.closePanel(); break

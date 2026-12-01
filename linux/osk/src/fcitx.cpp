@@ -170,6 +170,13 @@ bool Fcitx::takeModeEcho()
 
 void Fcitx::requestHide()
 {
+    ++m_comboGen;
+    m_stagedQueue.clear();
+    m_comboBusy = false;
+    m_comboReady = false;
+    m_heldDown.clear();
+    m_heldUp.clear();
+    m_heldAfter.clear();
     m_helperClock.invalidate();   // our own close: the Hide fcitx5 sends back is real, not a key-helper echo
     if (m_serialOk) {   // release anything key-helper might still hold
         auto r = QDBusMessage::createMethodCall(HELPER, HELPER_PATH, HELPER_IF, QStringLiteral("ResetSerial"));
@@ -203,6 +210,13 @@ void Fcitx::processKey(quint32 sym, quint32 code, quint32 state, bool release)
 
 void Fcitx::key(const QString &name)
 {
+    if (m_comboBusy) {
+        StagedOp op;
+        op.kind = StagedOp::PlainKey;
+        op.text = name;
+        m_stagedQueue.append(op);
+        return;
+    }
     const auto &t = keyTable();
     auto it = t.constFind(name);
     if (it == t.constEnd()) { qWarning() << "fcitx: unknown key" << name; return; }
@@ -250,19 +264,95 @@ void Fcitx::keyCombo(const QString &name, const QStringList &mods)
     stagedCombo(down, { it->code }, up, {});
 }
 
-// modifiers down (real) -> keys as keycode-only VK events -> modifiers up (real) -> trailing plain keys
+// modifiers down (real) -> keys as keycode-only VK events -> modifiers up (real) -> trailing plain keys.
+// Serialized through a FIFO queue so overlapping combos (e.g. Shift+arrow drag selection) never drop their
+// modifiers early, plain keys typed right after a combo wait for modifiers to release, and requestHide()
+// cancels all pending timers via m_comboGen.
 void Fcitx::stagedCombo(const QList<QPair<quint16, bool>> &down, const QList<quint16> &codes,
                         const QList<QPair<quint16, bool>> &up, const QStringList &after)
 {
-    if (!helperKeys(down)) return;
-    requestShow();          // back to on-screen mode now, so the VK backend answers when the key arrives
-    QTimer::singleShot(70, this, [this, codes, up, after] {
+    // Fast path: if the same modifiers are already held and ready (e.g. Edit-panel drag-select firing
+    // Shift+Right every 15 ms), send the keycodes immediately under the live hold and extend release.
+    if (m_comboBusy && m_comboReady && m_stagedQueue.isEmpty() && m_heldDown == down && m_heldAfter.isEmpty() && after.isEmpty()) {
         for (quint16 c : codes) { processKey(0, c, 0, false); processKey(0, c, 0, true); }
-        QTimer::singleShot(70, this, [this, up, after] {
-            helperKeys(up);
-            if (after.isEmpty()) return;
-            QTimer::singleShot(40, this, [this, after] { for (const QString &n : after) key(n); });
+        const quint64 gen = m_comboGen, seq = ++m_releaseSeq;
+        QTimer::singleShot(90, this, [this, gen, seq] {
+            if (gen != m_comboGen || seq != m_releaseSeq) return;
+            releaseHeldCombo(gen);
         });
+        return;
+    }
+    StagedOp op;
+    op.kind = StagedOp::Combo;
+    op.down = down;
+    op.codes = codes;
+    op.up = up;
+    op.after = after;
+    m_stagedQueue.append(op);
+    if (!m_comboBusy) pumpStaged();
+}
+
+void Fcitx::pumpStaged()
+{
+    while (!m_stagedQueue.isEmpty()) {
+        const StagedOp op = m_stagedQueue.takeFirst();
+        if (op.kind == StagedOp::PlainKey) {
+            key(op.text);
+            continue;
+        }
+        if (op.kind == StagedOp::Commit) {
+            commit(op.text);
+            continue;
+        }
+        if (!helperKeys(op.down)) continue;
+        m_comboBusy = true;
+        m_comboReady = false;
+        m_heldDown = op.down;
+        m_heldUp = op.up;
+        m_heldAfter = op.after;
+        requestShow();          // back to on-screen mode now, so the VK backend answers when the key arrives
+        const quint64 gen = m_comboGen;
+        const QList<quint16> codes = op.codes;
+        QTimer::singleShot(70, this, [this, gen, codes] {
+            if (gen != m_comboGen) return;
+            m_comboReady = true;
+            for (quint16 c : codes) { processKey(0, c, 0, false); processKey(0, c, 0, true); }
+            // Coalesce any immediately queued combos with the exact same modifiers before releasing.
+            while (!m_stagedQueue.isEmpty() && m_stagedQueue.first().kind == StagedOp::Combo
+                   && m_stagedQueue.first().down == m_heldDown && m_heldAfter.isEmpty() && m_stagedQueue.first().after.isEmpty()) {
+                const QList<quint16> more = m_stagedQueue.takeFirst().codes;
+                for (quint16 c : more) { processKey(0, c, 0, false); processKey(0, c, 0, true); }
+            }
+            const quint64 seq = ++m_releaseSeq;
+            QTimer::singleShot(70, this, [this, gen, seq] {
+                if (gen != m_comboGen || seq != m_releaseSeq) return;
+                releaseHeldCombo(gen);
+            });
+        });
+        return;
+    }
+}
+
+void Fcitx::releaseHeldCombo(quint64 gen)
+{
+    if (gen != m_comboGen || !m_comboBusy) return;
+    const QList<QPair<quint16, bool>> up = m_heldUp;
+    const QStringList after = m_heldAfter;
+    m_comboReady = false;
+    m_heldDown.clear();
+    m_heldUp.clear();
+    m_heldAfter.clear();
+    helperKeys(up);
+    if (after.isEmpty()) {
+        m_comboBusy = false;
+        pumpStaged();
+        return;
+    }
+    QTimer::singleShot(40, this, [this, gen, after] {
+        if (gen != m_comboGen) return;
+        m_comboBusy = false;
+        for (const QString &n : after) key(n);
+        pumpStaged();
     });
 }
 
@@ -301,7 +391,8 @@ bool Fcitx::helperKeys(const QList<QPair<quint16, bool>> &seq)
     }
     m_helperClock.restart();
     // a real key put fcitx5 into physical-keyboard mode: switch back so our keys keep working
-    QTimer::singleShot(30, this, &Fcitx::requestShow);
+    const quint64 gen = m_comboGen;
+    QTimer::singleShot(30, this, [this, gen] { if (gen == m_comboGen) requestShow(); });
     return ok;
 }
 
@@ -368,6 +459,13 @@ QString Fcitx::charKeyName(QChar c)
 void Fcitx::commit(const QString &text)
 {
     if (text.isEmpty()) return;
+    if (m_comboBusy) {
+        StagedOp op;
+        op.kind = StagedOp::Commit;
+        op.text = text;
+        m_stagedQueue.append(op);
+        return;
+    }
     if (m_noTextInput && !icFocused()) {
         // nothing in fcitx5 to commit into (X11 app without an IM module): type what has a key
         for (const QChar ch : text) { const QString n = charKeyName(ch); if (!n.isEmpty()) key(n); }

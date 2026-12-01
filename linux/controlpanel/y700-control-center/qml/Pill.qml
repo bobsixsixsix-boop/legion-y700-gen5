@@ -9,9 +9,11 @@
 // 0 / 100 %; a press held longer is a rest: the armed look relaxes at 300 ms and lifting changes nothing.
 // A touch that slides off the bar (up into the tile above) is no tap either.
 import QtQuick
+import org.kde.kirigami as Kirigami
 
 Item {
     id: pill
+    readonly property real k: Kirigami.Units.longDuration / 200   // the system's animation speed (see Main.qml)
     property string icon
     property real value: 0
     signal moved(real v)
@@ -35,11 +37,11 @@ Item {
             width: parent.width * pill.shown
             visible: width > 0.5
             clip: true
-            Behavior on width { enabled: !pill.tracking; NumberAnimation { duration: 120; easing.type: Easing.OutCubic } }
+            Behavior on width { enabled: !pill.tracking; NumberAnimation { duration: 120 * pill.k; easing.type: Easing.OutCubic } }
             Rectangle {
                 width: track.width; height: track.height; radius: track.radius
                 color: Qt.rgba(1, 1, 1, pill.dragging ? 1.0 : 0.88)
-                Behavior on color { ColorAnimation { duration: 120 } }
+                Behavior on color { ColorAnimation { duration: 120 * pill.k } }
             }
         }
         Rectangle {   // icon chip, always on top of the fill
@@ -48,7 +50,7 @@ Item {
             width: parent.height - 16; height: width; radius: width / 2
             color: "#2e6bf6"
             scale: pill.dragging ? 1.06 : 1
-            Behavior on scale { NumberAnimation { duration: 160; easing.type: Easing.OutCubic } }
+            Behavior on scale { NumberAnimation { duration: 160 * pill.k; easing.type: Easing.OutCubic } }
             Image { anchors.centerIn: parent; source: "icons/" + pill.icon + ".svg"; sourceSize: Qt.size(24, 24) }
         }
         Text {
@@ -69,6 +71,7 @@ Item {
             readonly property real tapRadius: 16
             readonly property int tapMs: 300
             property real xDown: 0; property real yDown: 0; property real tDown: 0
+            property real maxTravel: 0
             property real x0: 0                  // the drag's anchor, re-anchored while the fill is pinned at an end
             property real v0: 0                  // the value when the drag started
             property bool drag: false            // past the slop: the fill follows the travel
@@ -80,12 +83,13 @@ Item {
                 return x / width
             }
             onPressed: (m) => {
-                xDown = m.x; yDown = m.y; tDown = Date.now(); drag = false; sent = -1
+                xDown = m.x; yDown = m.y; tDown = Date.now(); maxTravel = 0; drag = false; sent = -1
                 pill.dragging = true                      // feedback only: the value stays
                 relax.restart()
             }
             onPositionChanged: (m) => {
                 if (!pressed) return
+                maxTravel = Math.max(maxTravel, Math.hypot(m.x - xDown, m.y - yDown))
                 if (!drag) {
                     const d = m.x - xDown
                     if (Math.abs(d) <= slop) return
@@ -99,15 +103,17 @@ Item {
                 if (v < 0 || v > 1) {            // pinned at an end: re-anchor, so coming back moves it at once
                     v = v < 0 ? 0 : 1
                     x0 = m.x - (v - v0) * width
+                    if (v !== sent) backend.haptic()
                 }
                 pill.dragValue = v
                 if (v !== sent) { sent = v; pill.moved(v) }
             }
             onReleased: (m) => {
                 relax.stop()
-                const tap = Date.now() - tDown < tapMs && Math.hypot(m.x - xDown, m.y - yDown) <= tapRadius
+                maxTravel = Math.max(maxTravel, Math.hypot(m.x - xDown, m.y - yDown))
+                const tap = Date.now() - tDown < tapMs && maxTravel <= tapRadius
                 pill.tracking = false; pill.dragging = false
-                if (tap) pill.moved(at(m.x))              // the jump flows through `value`, animated
+                if (tap) { backend.haptic(); pill.moved(at(m.x)) }   // the jump flows through `value`, animated
             }
             onCanceled: { relax.stop(); pill.tracking = false; pill.dragging = false }
             // a press held still this long is a rest: the armed look goes (lifting now does nothing); a drag that

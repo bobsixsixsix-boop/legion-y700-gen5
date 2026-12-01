@@ -7,24 +7,49 @@ shot 01-desktop
 # the side-edge swipe sends it (y700-edge -> fyi.y700.ControlCenter back). Beware the holding finger here: it
 # rests on sb-wall.py, which asks for nothing; on the live screen the wallpaper is plasmashell, which asks KWin
 # for the focus about 0.8 s after a touch on it (real-look.sh is one-fingered for that reason)
+#
+# The drawer's way in and out is vivo's standard transition, 300 ms both ways (11-13, the owner's pick from
+# linux/design/motion-compare-20261113.html; before: 240 ms in and 180 out on another curve). AppGrid.qml logs how
+# long each took ("appgrid open in N ms"). A drawer from before 11-13 logs nothing, which fails here too.
+# The window is 265-370: the animation is stepped per frame, so in the bed it comes out as 284-304 (measured 11-13),
+# and the old 240 / 180 stay well out of it. The first opening after the shellbar starts is not held to it ("cold"):
+# the window is mapped and every icon loaded for the first time, 619 ms in the bed, as before 11-13.
+# (The bed runs at 1x: its KWin session has no KDE platform theme, so Kirigami does not read the animation speed
+# here. That every duration is times the speed is y700-checklist's to hold.)
+grid_ms() {   # grid_ms open|closed [cold]
+    ms=$(tail -n +$((SBMARK + 1)) "$SBLOG" | sed -n "s/.*appgrid $1 in \([0-9][0-9]*\) ms.*/\1/p" | tail -n 1)
+    if [ -z "$ms" ]; then
+        echo "SBBED_EXPECT_FAIL (shellbar): no 'appgrid $1 in N ms' line (a drawer from before 11-13?)"; FAIL=1
+    elif [ -n "${2:-}" ]; then
+        echo "look: appgrid $1 in $ms ms (cold: the first one loads the icons)"
+    elif [ "$ms" -lt 265 ] || [ "$ms" -gt 370 ]; then
+        echo "SBBED_EXPECT_FAIL (shellbar): appgrid $1 in $ms ms, want 300 (265-370)"; FAIL=1
+    else
+        echo "look: appgrid $1 in $ms ms"
+    fi
+}
 tap 560 938
 sleep 0.7
 wins
 expect "y700-shellbar/@0,0+1600x1002 ACT"
+grid_ms open cold
 shot 02-grid
 mark back
 busctl --user call fyi.y700.ControlCenter /ControlCenter fyi.y700.ControlCenter back sb y700-shellbar false
 sleep 0.7
 wins
 reject "y700-shellbar/@0,0+1600x1002"
+grid_ms closed
 # ... and a tap on its empty background closes it too
 mark bgtap
 tap 560 938
 sleep 0.7
+grid_ms open
 tap 800 40
 sleep 0.5
 wins
 reject "y700-shellbar/@0,0+1600x1002"
+grid_ms closed
 mark app
 app Kate '#3d7bf7'
 sleep 1

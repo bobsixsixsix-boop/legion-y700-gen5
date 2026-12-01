@@ -542,6 +542,52 @@ class Attribution(Close):
             self.close(a.wake_off_n, 1800 * 300 / 1800 + 6600, msg=key)
             self.close(a.e_j, K0 * a.cpu_s / 1000, msg=key)  # no ctx -> W = 0: CPU energy agrees with CPU s
 
+    def test_root_session_not_double_counted_and_other_parts_breakdown(self):
+        """r/root counts under sys (not u/~rest), and other.parts splits unexplained energy by dominant cause."""
+        w = world(pct=50)
+        t0 = NOW - 4 * H
+        w.rates(t0, NOW, 2).charge(t0, 80, 2)
+        b = w.boot()
+        ROOT_SESS = ("r/root", 99)
+        # seg 0: screen-off root compile + bulk Wi-Fi exceeding P_wifi_max (300 mW * 3600 s = 1080 J; 10M pkts * 0.2 = 2000 J -> 920 J overflow)
+        w.step(b, t0, t0 + 3600, 0, fr(off_s=3600, p_mw=2000),
+               cpu={ROOT: 2_000_000_000, USER: 1_200_000_000, ROOT_SESS: 1_200_000_000},
+               pkt=10_000_000)
+        # seg 1: screen-on heavy Foo (splits off stretches cleanly)
+        s3 = w.step(b, t0 + 3600, t0 + 5400, 1, fr(on_s=1800, p_mw=5000, level=2048),
+                    cpu={ROOT: 1_000_000_000, USER: 900_000_000, APPS: 900_000_000, FOO: 900_000_000})
+        # seg 2: screen-off Steam wake loop (full 3600 s segment)
+        s1 = w.step(b, t0 + 5400, t0 + 9000, 0, fr(off_s=3600, p_mw=900),
+                    cpu={ROOT: 2_000_000_000, USER: 1_800_000_000, APPS: 1_800_000_000, STEAM: 1_800_000_000})
+        # seg 3: brief screen-on separator, then seg 4: screen-off calm idle
+        w.step(b, t0 + 9000, t0 + 9600, 1, fr(on_s=600, p_mw=1500, level=410))
+        w.step(b, t0 + 9600, t0 + 11400, 0, fr(off_s=1800, p_mw=250))
+        w.lives[CUR8][STEAM] = UnitLife(STEAM, CUR8, s1.ma, s1.mb)
+        w.lives[CUR8][FOO] = UnitLife(FOO, CUR8, s3.ma, s3.mb)
+        inp = w.inputs()
+        res = M.attribute(R.build(inp)["24h"], inp)
+        sys_parts = dict(item(res, "sys").parts)
+        self.assertIn("编译与 SSH（root 会话）", sys_parts)
+        self.assertNotIn("其他后台服务", sys_parts)        # r/root subtracted from /user.slice, not double-counted
+        oth = item(res, "other")
+        self.assertIsNotNone(oth)
+        oparts = dict(oth.parts)
+        self.assertIn(M.OTHER_WIFI_PART, oparts)
+        self.assertIn(M.OTHER_ROOT_PART, oparts)
+        self.assertIn("熄屏防深睡（主要：Steam）", oparts)
+        self.assertIn(M.OTHER_OFF_IDLE_PART, oparts)
+        self.assertIn("高负载差额（主要：Foo）", oparts)
+        self.close(sum(oparts.values()), oth.e_j)
+
+    def test_compact_other_parts_preserves_sum_and_fg_unknown(self):
+        raw = [(f"项{i}", float(100 - i * 5)) for i in range(10)] + [(M.FG_UNKNOWN_PART, 1.0)]
+        got = M._compact_other_parts(raw)
+        self.assertLessEqual(len(got), M.OTHER_MAX_PARTS)
+        d = dict(got)
+        self.assertIn(M.FG_UNKNOWN_PART, d)
+        self.assertIn(M.OTHER_MISC_PART, d)
+        self.close(sum(d.values()), sum(v for _, v in raw))
+
 
 class LearnedFloorAndDiag(Close):
     def make(self):

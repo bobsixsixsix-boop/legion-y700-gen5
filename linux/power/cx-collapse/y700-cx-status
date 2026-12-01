@@ -26,8 +26,20 @@ echo "knobs    aco=$(cat $P/allow_cluster_off 2>/dev/null) aso=$(cat $P/allow_sy
 if [ -x /var/lib/y700 ]; then { [ -e /var/lib/y700/cx-auto.disabled ] && dis=yes || dis=no; }; else dis=unreadable; fi   # -x: the dynamic user can look inside
 if [ -e /run/y700-cx-auto.armed ]; then since=$(date -r /run/y700-cx-auto.armed '+%F_%T' 2>/dev/null || echo yes); else since=-; fi
 if [ -d /run/user/0 ]; then u0=yes; else u0=no; fi
-n=$(ls /run/systemd/sessions 2>/dev/null | wc -l | tr -d ' ')
-if [ "$n" -gt 0 ] && ! cat /run/systemd/sessions/* >/dev/null 2>&1; then sshn='?'; else sshn=$(grep -ls '^SERVICE=sshd' /run/systemd/sessions/* 2>/dev/null | wc -l | tr -d ' '); fi
+# Regular session files only: skip systemd's <ID>.ref FIFOs (0600 root:root, which fail with EACCES under
+# DynamicUser=yes and hang forever on open() when run manually as root).
+sshn=0
+unreadable=0
+for sf in /run/systemd/sessions/*; do
+    [ -f "$sf" ] || continue
+    case "$sf" in *.ref) continue ;; esac
+    if [ ! -r "$sf" ]; then
+        unreadable=1
+    elif grep -q '^SERVICE=sshd$' "$sf" 2>/dev/null; then
+        sshn=$((sshn + 1))
+    fi
+done
+[ "$unreadable" = 1 ] && sshn='?'
 echo "cx-auto  cx_disabled=$dis armed_since=$since u0=$u0 ssh_sessions=$sshn"
 echo "device   dpms=$(cat /sys/class/drm/card*-DSI-1/dpms 2>/dev/null | head -1) bat=$(cat /sys/class/power_supply/qcom-battmgr-bat/status)/$(cat /sys/class/power_supply/qcom-battmgr-bat/capacity)%"
 echo "---- last lines of $LOG"

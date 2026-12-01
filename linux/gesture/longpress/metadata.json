@@ -1,0 +1,11 @@
+{
+    "KPlugin": {
+        "Authors": [{ "Name": "y700" }],
+        "Category": "Tools",
+        "Description": "Touch and hold two fingers for half a second without moving: the touch is cancelled for the app and a right click is sent under the first finger instead. Also keeps the y700 dock up during a drag and drop.",
+        "EnabledByDefault": false,
+        "License": "GPL-2.0-or-later",
+        "Name": "y700 long press = right click"
+    },
+    "org.kde.kwin.effect": { "internal": true }
+}

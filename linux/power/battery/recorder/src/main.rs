@@ -61,7 +61,31 @@ use threads::Threads;
 use units::Units;
 
 const RUN_DIR: &str = "/run/y700-flightrec";
-const DPMS: &str = "/sys/class/drm/card1-DSI-1/dpms";
+const DPMS_FALLBACK: &str = "/sys/class/drm/card1-DSI-1/dpms";
+
+fn dsi_dpms_path() -> PathBuf {
+    if let Ok(rd) = fs::read_dir("/sys/class/drm") {
+        let mut matches: Vec<PathBuf> = rd
+            .flatten()
+            .filter_map(|e| {
+                let name = e.file_name();
+                let s = name.to_str()?;
+                if s.starts_with("card") && s.contains("-DSI-") {
+                    let p = e.path().join("dpms");
+                    if p.exists() {
+                        return Some(p);
+                    }
+                }
+                None
+            })
+            .collect();
+        matches.sort();
+        if let Some(p) = matches.into_iter().next() {
+            return p;
+        }
+    }
+    PathBuf::from(DPMS_FALLBACK)
+}
 const BAT: &str = "/sys/class/power_supply/qcom-battmgr-bat";
 const CGROOT: &str = "/sys/fs/cgroup";
 const IFACE: &str = "wlp1s0";
@@ -286,9 +310,10 @@ impl Rec {
         let now_ms = (fds::mono() * 1000.0) as i64;
         let last = energy.as_ref().map(|e| last_ms(e.t, edge.map(|g| g.t)));
         let why = degraded_why(alive, last, now_ms, edge.is_some(), watch);
+        let dpms_path = dsi_dpms_path();
         if why != self.degraded {
             match why {
-                Some(w) => elog!("degraded (cov:0): {w}; dpms from {DPMS}"),
+                Some(w) => elog!("degraded (cov:0): {w}; dpms from {}", dpms_path.display()),
                 None => elog!("flightrec covers the battery again (cov:1)"),
             }
             self.degraded = why;
@@ -296,7 +321,7 @@ impl Rec {
         match (why, edge) {
             (None, Some(e)) => Obs { dpms: e.dpms, pw: e.pw, cov: true, edge_t: Some(e.t), energy },
             _ => {
-                let dpms = fds::read_text(Path::new(DPMS)).and_then(|v| snap::parse_dpms(&v));
+                let dpms = fds::read_text(&dpms_path).and_then(|v| snap::parse_dpms(&v));
                 Obs { dpms, pw: None, cov: false, edge_t: None, energy }
             }
         }

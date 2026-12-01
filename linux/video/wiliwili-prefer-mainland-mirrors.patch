@@ -1,19 +1,208 @@
+diff --git a/resources/xml/fragment/player_setting.xml b/resources/xml/fragment/player_setting.xml
+index 5bd26b0..b55fceb 100644
+--- a/resources/xml/fragment/player_setting.xml
++++ b/resources/xml/fragment/player_setting.xml
+@@ -86,6 +86,9 @@
+                     <SelectorCell
+                             id="setting/video/aspect"/>
+ 
++                    <SelectorCell
++                            id="setting/video/y700cdn"/>
++
+                     <brls:BooleanCell
+                             id="setting/auto/skip"/>
+ 
+diff --git a/wiliwili/include/activity/player_activity.hpp b/wiliwili/include/activity/player_activity.hpp
+index edef533..bce30eb 100644
+--- a/wiliwili/include/activity/player_activity.hpp
++++ b/wiliwili/include/activity/player_activity.hpp
+@@ -129,6 +129,9 @@ protected:
+ 
+     // 监控mpv事件
+     MPVEvent::Subscription eventSubscribeID;
++    // y700: recent cache stalls of the playing mirror, and until when stalls do not count (file start, seek)
++    std::vector<std::chrono::steady_clock::time_point> y700Stalls;
++    std::chrono::steady_clock::time_point y700Quiet;
+     CustomEvent::Subscription customEventSubscribeID;
+ 
+     // 在软件自动切换分集时，传递当前跳转的索引值给列表用于更新ui
+diff --git a/wiliwili/include/fragment/player_setting.hpp b/wiliwili/include/fragment/player_setting.hpp
+index 082a50a..db9eeaa 100644
+--- a/wiliwili/include/fragment/player_setting.hpp
++++ b/wiliwili/include/fragment/player_setting.hpp
+@@ -78,6 +78,7 @@ private:
+     BRLS_BIND(brls::BooleanCell, btnExitFullscreen, "setting/auto/exit");
+     BRLS_BIND(brls::BooleanCell, btnMirror, "setting/video/mirror");
+     BRLS_BIND(BiliSelectorCell, btnAspect, "setting/video/aspect");
++    BRLS_BIND(BiliSelectorCell, btnY700Cdn, "setting/video/y700cdn");
+     BRLS_BIND(brls::BooleanCell, btnHighlight, "setting/video/highlight");
+     BRLS_BIND(brls::DetailCell, btnSleep, "setting/sleep");
+     BRLS_BIND(brls::BooleanCell, btnSkip, "setting/auto/skip");
+diff --git a/wiliwili/include/utils/config_helper.hpp b/wiliwili/include/utils/config_helper.hpp
+index 41745e6..0c0a14a 100644
+--- a/wiliwili/include/utils/config_helper.hpp
++++ b/wiliwili/include/utils/config_helper.hpp
+@@ -126,6 +126,7 @@ enum class SettingItem {
+     SHORTCUT_VIDEO_PAUSE, // 视频播放暂停快捷键
+     PLAYER_AUTO_FULLSCREEN, // 进入播放页后自动全屏
+     CUSTOM_THEME_COLOR,  // 自定义主题色 (十六进制 #RRGGBB，例如 #FF6699)
++    PLAYER_Y700_CDN, // y700: CDN 节点，auto = 播放前测速，否则是固定的主机名
+ };
+ 
+ class APPVersion : public brls::Singleton<APPVersion> {
 diff --git a/wiliwili/source/activity/player_base_activity.cpp b/wiliwili/source/activity/player_base_activity.cpp
-index 74cd9c3..d3e5668 100644
+index 74cd9c3..821424b 100644
 --- a/wiliwili/source/activity/player_base_activity.cpp
 +++ b/wiliwili/source/activity/player_base_activity.cpp
-@@ -2,6 +2,7 @@
+@@ -2,6 +2,11 @@
  // Created by fang on 2023/1/3.
  //
  
 +#include <algorithm>
++#include <atomic>
++#include <chrono>
++#include <thread>
++#include <unordered_map>
  #include <utility>
  #include <borealis/core/thread.hpp>
  #include <borealis/core/touch/tap_gesture.hpp>
-@@ -684,12 +685,60 @@ void BasePlayerActivity::onVideoPlayUrl(const bilibili::VideoUrlResult& result)
+@@ -22,6 +27,80 @@
+ #include "view/grid_dropdown.hpp"
+ #include "view/subtitle_core.hpp"
+ #include "view/mpv_core.hpp"
++#include "api/bilibili/util/http.hpp"
++
++// y700: race the mirrors before playing (the idea of the Bilibili Accelerator userscript, realzza, MIT: rank the
++// hosts by measured throughput, not by the API's order). Each host in `urls` downloads the start of its URL at
++// the same time, for at most PROBE_MS or PROBE_BYTES, with the player's own headers. Returns host -> rank (0 is
++// the fastest); a host that answered with an error or nothing at all ranks after every one that delivered,
++// and among those the order of `urls` is kept. Blocking: run it off the UI thread.
++static std::string y700Host(const std::string& u) {
++    auto p = u.find("://");
++    if (p == std::string::npos) return "";
++    p += 3;
++    return u.substr(p, u.find('/', p) - p);
++}
++
++static std::unordered_map<std::string, size_t> y700RaceMirrors(const std::vector<std::string>& urls) {
++    static constexpr int PROBE_MS       = 1000;
++    static constexpr size_t PROBE_BYTES = 4 << 20;
++    struct Probe {
++        std::string host, url;
++        size_t bytes = 0;
++        double ms    = 0;
++        long status  = 0;
++    };
++    std::vector<Probe> probes;
++    for (const auto& u : urls) {
++        std::string h = y700Host(u);
++        bool seen     = false;
++        for (const auto& p : probes) seen |= p.host == h;
++        if (!h.empty() && !seen) probes.push_back({h, u});
++    }
++    std::vector<std::thread> threads;
++    for (auto& p : probes) {
++        threads.emplace_back([&p] {
++            auto s  = bilibili::HTTP::createSession();
++            auto t0 = std::chrono::steady_clock::now();
++            auto ms = [&] {
++                return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
++            };
++            s->SetUrl(cpr::Url{p.url});
++            s->UpdateHeader(cpr::Header{{"Range", "bytes=0-" + std::to_string(PROBE_BYTES - 1)}});
++            s->SetConnectTimeout(cpr::ConnectTimeout{PROBE_MS});
++            s->SetTimeout(cpr::Timeout{PROBE_MS * 2});
++            // false ends the transfer: enough bytes, or the time is up
++            auto r   = s->Download(cpr::WriteCallback{[&](std::string data, intptr_t) {
++                p.bytes += data.size();
++                return p.bytes < PROBE_BYTES && ms() < PROBE_MS;
++            }});
++            p.ms     = ms();
++            p.status = r.status_code;
++        });
++    }
++    for (auto& t : threads) t.join();
++    auto good = [](const Probe& p) { return (p.status == 200 || p.status == 206) && p.bytes > 0; };
++    auto rate = [](const Probe& p) { return p.bytes / std::max(p.ms, 1.0); };
++    std::stable_sort(probes.begin(), probes.end(), [&](const Probe& a, const Probe& b) {
++        if (good(a) != good(b)) return good(a);
++        return good(a) && rate(a) > rate(b);
++    });
++    std::unordered_map<std::string, size_t> rank;
++    std::string log;
++    for (size_t i = 0; i < probes.size(); i++) {
++        const auto& p = probes[i];
++        rank[p.host]  = i;
++        log += fmt::format("{}{} {}: {:.1f} MB/s ({} KiB in {:.0f} ms)", log.empty() ? "" : " | ", p.host,
++                           p.status, rate(p) / 1000.0, p.bytes / 1024, p.ms);
++    }
++    brls::Logger::info("Mirror race: {}", log);
++    return rank;
++}
++
++// y700: hosts that kept stalling playback (the stall watch in the MPV event handler); they rank after every
++// other host in later races. shortcut: kept until wiliwili quits, a restart gives every host a new chance.
++static std::vector<std::string> y700Demoted;
++static std::string y700Playing;   // host of the video URL handed to the player last
+ 
+ class DataSourceCommentList : public RecyclingGridDataSource, public CommentAction {
+ public:
+@@ -364,6 +443,40 @@ void BasePlayerActivity::setCommonData() {
+             case MpvEventEnum::RESTART:
+                 this->updateVideoLink();
+                 break;
++            // y700: a mirror that delivered its first megabytes fast can still fall behind the bitrate
++            // (2026-11-14: Akamai won the race at 17 MB/s, then 27 cache stalls in 4 minutes while cosov played
++            // clean). 3 stalls within 30 s, not counting seeks and the first seconds of a file: the playing host
++            // goes last and the link reloads from the current position (a new race). Not when a host is pinned.
++            case MpvEventEnum::START_FILE: {
++                y700Stalls.clear();
++                y700Quiet = std::chrono::steady_clock::now() + std::chrono::seconds(5);
++                std::string cur = y700Host(MPVCore::instance().getString("path"));
++                if (!cur.empty()) y700Playing = cur;
++                break;
++            }
++            case MpvEventEnum::LOADING_START: {
++                auto now = std::chrono::steady_clock::now();
++                if (MPVCore::instance().video_seeking) {
++                    y700Quiet = now + std::chrono::seconds(3);
++                    break;
++                }
++                if (now < y700Quiet || y700Playing.empty() || videoUrlResult.dash.video.empty()) break;
++                if (ProgramConfig::instance().getSettingItem(SettingItem::PLAYER_Y700_CDN, std::string{"auto"}) != "auto")
++                    break;
++                y700Stalls.push_back(now);
++                while (now - y700Stalls.front() > std::chrono::seconds(30)) y700Stalls.erase(y700Stalls.begin());
++                if (y700Stalls.size() < 3) break;
++                brls::Logger::warning("Mirror stall: {} stalled 3 times in 30 s, switching", y700Playing);
++                y700Demoted.erase(std::remove(y700Demoted.begin(), y700Demoted.end(), y700Playing), y700Demoted.end());
++                y700Demoted.push_back(y700Playing);   // the latest offender is the last resort
++                y700Stalls.clear();
++                ASYNC_RETAIN
++                brls::sync([ASYNC_TOKEN]() {
++                    ASYNC_RELEASE
++                    this->updateVideoLink();
++                });
++                break;
++            }
+             default:
+                 break;
+         }
+@@ -372,6 +485,8 @@ void BasePlayerActivity::setCommonData() {
+     customEventSubscribeID = APP_E->subscribe([this](const std::string& event, void* data) {
+         if (event == VideoView::QUALITY_CHANGE) {
+             this->setVideoQuality();
++        } else if (event == "Y700_CDN_CHANGE") {
++            if (!videoUrlResult.dash.video.empty()) this->updateVideoLink();
+         } else if (event == VideoView::SWITCH_TO_LAST) {
+             // 历史播放进度储存在 SubtitleCore 中
+             auto videoPage = SubtitleCore::instance().getSubtitleList();
+@@ -684,12 +799,116 @@ void BasePlayerActivity::onVideoPlayUrl(const bilibili::VideoUrlResult& result)
              brls::Logger::debug("Dash quality: {}; video: {}; audio: {}", videoUrlResult.quality, v.codecid, a.id);
          }
  
+-        // 给播放器设置链接
+-        this->video->setUrl(v.base_url, start, end, audios);
 +        // y700: order the mirror URLs before handing them to the player. From outside China the API's
 +        // base_url is upos-sz-mirrorcosov (Tencent COS overseas), the backups upos-hz-mirrorakam (Akamai).
 +        // On 2026-10-13 the cosov edge node this network resolved to served truncated
@@ -45,15 +234,25 @@ index 74cd9c3..d3e5668 100644
 +        videos.insert(videos.end(), v.backup_url.begin(), v.backup_url.end());
 +        videos = preferMirrors(videos);
 +        audios = preferMirrors(audios);
++        // y700: a host picked in the player settings (CDN 节点) goes first and skips the race
++        const std::string pin =
++            ProgramConfig::instance().getSettingItem(SettingItem::PLAYER_Y700_CDN, std::string{"auto"});
++        bool pinned = false;
++        if (pin != "auto") {
++            auto onPin = [&](const std::string& u) { return y700Host(u) == pin; };
++            pinned     = std::any_of(videos.begin(), videos.end(), onPin);
++            if (pinned) {
++                std::stable_partition(videos.begin(), videos.end(), onPin);
++                std::stable_partition(audios.begin(), audios.end(), onPin);
++                brls::Logger::info("Mirror pinned: {}", pin);
++            } else {
++                brls::Logger::warning("Mirror pinned to {}, not offered for this video: racing", pin);
++            }
++        }
 +        // One audio URL per attempt, the one ranked like the video: every URL in the list was passed as
 +        // its own audio-file= option before, and mpv keeps only the last one, so the audio stayed on the
 +        // original cosov host whatever the video did. A candidate that fails moves on to the next pair
 +        // (the player's backup-URL mechanism), which is the only failover there is for audio.
-+        auto audioFor = [&](size_t i) {
-+            std::vector<std::string> one;
-+            if (!audios.empty()) one.push_back(audios[std::min(i, audios.size() - 1)]);
-+            return one;
-+        };
 +        {
 +            std::string order, aorder;
 +            for (const auto& u : videos) order += (order.empty() ? "" : " | ") + u.substr(0, u.find('/', 8));
@@ -61,16 +260,99 @@ index 74cd9c3..d3e5668 100644
 +            brls::Logger::info("Video mirror order: {}", order);
 +            brls::Logger::info("Audio mirror order: {}", aorder);
 +        }
-+
-         // 给播放器设置链接
--        this->video->setUrl(v.base_url, start, end, audios);
-+        this->video->setUrl(videos[0], start, end, audioFor(0));
  
-         // 设置备份视频链接
+-        // 设置备份视频链接
 -        for (const auto& backup_url : v.backup_url) {
 -            this->video->setBackupUrl(backup_url, start, end, audios);
-+        for (size_t i = 1; i < videos.size(); i++) {
-+            this->video->setBackupUrl(videos[i], start, end, audioFor(i));
++        // 给播放器设置链接
++        auto play = [this, start, end](const std::vector<std::string>& videos, const std::vector<std::string>& audios) {
++            auto audioFor = [&](size_t i) {
++                std::vector<std::string> one;
++                if (!audios.empty()) one.push_back(audios[std::min(i, audios.size() - 1)]);
++                return one;
++            };
++            y700Playing = y700Host(videos[0]);
++            this->video->setUrl(videos[0], start, end, audioFor(0));
++            // 设置备份视频链接
++            for (size_t i = 1; i < videos.size(); i++) {
++                this->video->setBackupUrl(videos[i], start, end, audioFor(i));
++            }
++        };
++        // y700: with more than one host the fastest goes first (y700RaceMirrors, ~1 s on a cpr pool thread: not
++        // brls::async, whose single task thread it would hold up);
++        // video and audio are both reordered by the video race, so the pairs stay on one host. A newer URL
++        // (another quality or episode) while a race runs makes the old race's result go nowhere.
++        static std::atomic<int> raceGen{0};
++        const int gen = ++raceGen;
++        size_t hosts  = 0;
++        {
++            std::vector<std::string> seen;
++            for (const auto& u : videos)
++                if (std::find(seen.begin(), seen.end(), y700Host(u)) == seen.end()) seen.push_back(y700Host(u));
++            hosts = seen.size();
++        }
++        if (hosts < 2 || pinned) {
++            play(videos, audios);
++        } else {
++            ASYNC_RETAIN
++            cpr::async([ASYNC_TOKEN, gen, videos, audios, play, demoted = y700Demoted]() mutable {
++                auto rank  = y700RaceMirrors(videos);
++                for (auto& [h, r] : rank) {  // hosts that stalled before go last, newest offender last
++                    auto it = std::find(demoted.begin(), demoted.end(), h);
++                    if (it != demoted.end()) r += (size_t(it - demoted.begin()) + 1) * 1000;
++                }
++                auto byRank = [&](std::vector<std::string>& v) {
++                    std::stable_sort(v.begin(), v.end(), [&](const std::string& a, const std::string& b) {
++                        auto ra = rank.find(y700Host(a)), rb = rank.find(y700Host(b));
++                        return (ra == rank.end() ? rank.size() : ra->second) < (rb == rank.end() ? rank.size() : rb->second);
++                    });
++                };
++                byRank(videos);
++                byRank(audios);
++                brls::sync([ASYNC_TOKEN, gen, videos, audios, play]() {
++                    ASYNC_RELEASE
++                    if (gen != raceGen) return;
++                    brls::Logger::info("Mirror race order: {}", y700Host(videos[0]));
++                    play(videos, audios);
++                });
++            });
          }
      } else {
          // flv
+diff --git a/wiliwili/source/fragment/player_setting.cpp b/wiliwili/source/fragment/player_setting.cpp
+index 37a284a..6d1c65b 100644
+--- a/wiliwili/source/fragment/player_setting.cpp
++++ b/wiliwili/source/fragment/player_setting.cpp
+@@ -183,6 +183,15 @@ void PlayerSetting::setupCommonSetting() {
+         GA("player_setting", {{"mirror", value ? "true" : "false"}});
+     });
+ 
++    /// y700: CDN 节点 (the Bilibili Accelerator userscript's manual pick): auto races the mirrors before each
++    /// video and moves on from one that keeps stalling; a host pins it. Applied at once, from the current position.
++    btnY700Cdn->init("CDN 节点", {"自动（测速）", "腾讯海外 cosov", "Akamai", "阿里 ali", "腾讯 cos", "华为 hw"},
++                     conf.getStringOptionIndex(SettingItem::PLAYER_Y700_CDN), [](int value) {
++                         auto option = ProgramConfig::instance().getOptionData(SettingItem::PLAYER_Y700_CDN);
++                         ProgramConfig::instance().setSettingItem(SettingItem::PLAYER_Y700_CDN, option.optionList[value]);
++                         APP_E->fire("Y700_CDN_CHANGE", nullptr);   // BasePlayerActivity reloads the link
++                     });
++
+     /// Player aspect
+     btnAspect->init("wiliwili/player/setting/aspect/header"_i18n,
+                     {"wiliwili/player/setting/aspect/auto"_i18n, "wiliwili/player/setting/aspect/stretch"_i18n,
+diff --git a/wiliwili/source/utils/config_helper.cpp b/wiliwili/source/utils/config_helper.cpp
+index 3ff65de..1c9e111 100644
+--- a/wiliwili/source/utils/config_helper.cpp
++++ b/wiliwili/source/utils/config_helper.cpp
+@@ -147,6 +147,12 @@ std::unordered_map<SettingItem, ProgramOption> ProgramConfig::SETTING_MAP = {
+     {SettingItem::DLNA_IP, {"dlna_ip", {}, {}, 0}},
+     {SettingItem::DLNA_NAME, {"dlna_name", {}, {}, 0}},
+     {SettingItem::PLAYER_ASPECT, {"player_aspect", {"-1", "-2", "-3", "4:3", "16:9"}, {}, 0}},
++    {SettingItem::PLAYER_Y700_CDN,
++     {"player_y700_cdn",
++      {"auto", "upos-sz-mirrorcosov.bilivideo.com", "upos-hz-mirrorakam.akamaized.net",
++       "upos-sz-mirrorali.bilivideo.com", "upos-sz-mirrorcos.bilivideo.com", "upos-sz-mirrorhw.bilivideo.com"},
++      {},
++      0}},
+     {SettingItem::HTTP_PROXY, {"http_proxy", {}, {}, 0}},
+     {SettingItem::DANMAKU_STYLE_FONT, {"danmaku_style_font", {"stroke", "incline", "shadow", "pure"}, {}, 0}},
+     {SettingItem::SHORTCUT_REFRESH, {"shortcut_refresh", {}, {}, 0}},

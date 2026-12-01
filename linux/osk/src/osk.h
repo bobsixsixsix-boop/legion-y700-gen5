@@ -130,6 +130,7 @@ private:
     void x11Check();                      // up over an X11 client: x11Verify() once fcitx5 is quiet
     void x11Verify();                     // ... and no field has the focus: put the keyboard away
     bool x11Pending() const;              // x11Decide() still to come, or a finger still on an app window
+    bool autoShowOff() const;             // y700-desktopmode: a real keyboard or the desktop mode, no pop-ups
 
     Fcitx *m_fcitx = nullptr;
     Sound *m_sound = nullptr;

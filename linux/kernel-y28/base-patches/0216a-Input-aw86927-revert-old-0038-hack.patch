@@ -1,0 +1,26 @@
+From: y700-kbuild <y700-kbuild@localhost>
+Subject: [PATCH] Input: aw86927 - drop temporary 0038 hack before upstream AW86937 series
+
+---
+ drivers/input/misc/aw86927.c | 2 --
+ 1 file changed, 2 deletions(-)
+
+diff --git a/drivers/input/misc/aw86927.c b/drivers/input/misc/aw86927.c
+--- a/drivers/input/misc/aw86927.c
++++ b/drivers/input/misc/aw86927.c
+@@ -147,7 +147,6 @@
+ #define AW86927_CHIPIDL_REG			0x58
+ #define AW86927_CHIPID				0x9270
+ #define AW86938_CHIPID				0x9380
+-#define AW86937_CHIPID				0x9370
+ 
+ #define AW86927_TMCFG_REG			0x5b
+ #define AW86927_TMCFG_UNLOCK			0x7d
+@@ -752,7 +751,6 @@ static int aw86927_detect(struct aw86927_data *haptics)
+ 		haptics->model = AW86927;
+ 		break;
+ 	case AW86938_CHIPID:
+-	case AW86937_CHIPID:	/* same AW8693x family, handled alike by the vendor driver */
+ 		haptics->model = AW86938;
+ 		break;
+ 	default:

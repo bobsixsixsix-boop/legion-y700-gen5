@@ -50,9 +50,10 @@ __attribute__((constructor)) static void init(void) {
 // plugin; linux/stage/README 踩坑 17). So the callback only copies the paths of the loaded libgallium-*, with no dl*,
 // no malloc, no stdio, and they are opened after dl_iterate_phdr has returned.
 #define MAX_GALLIUM 4
+#define MAX_GALLIUM_PATH 512
 struct gallium_paths {
 	int n;
-	char path[MAX_GALLIUM][PATH_MAX];
+	char path[MAX_GALLIUM][MAX_GALLIUM_PATH];
 };
 
 static int find_gallium(struct dl_phdr_info *i, size_t sz, void *out) {
@@ -60,27 +61,35 @@ static int find_gallium(struct dl_phdr_info *i, size_t sz, void *out) {
 	struct gallium_paths *g = out;
 	const char *b = strrchr(i->dlpi_name, '/');
 	size_t len = strlen(i->dlpi_name);
-	if (!b || strncmp(b + 1, "libgallium-", 11) || len >= PATH_MAX) return 0;
+	if (!b || strncmp(b + 1, "libgallium-", 11) || len >= MAX_GALLIUM_PATH) return 0;
 	memcpy(g->path[g->n], i->dlpi_name, len + 1);
 	return ++g->n == MAX_GALLIUM;
 }
 
-// the first loaded libgallium-* that defines dri2_from_dma_bufs, or NULL; sets layout_ok for it. No loader lock held
+// the first loaded libgallium-* that defines dri2_from_dma_bufs, or NULL; outputs layout_ok for it. No loader lock held
 // here (see above), so dlopen / dlsym may wait for another thread's dlopen but cannot deadlock with it.
-static void *lookup_real(void) {
+static void *lookup_real(int *out_layout_ok) {
 	struct gallium_paths g;
 	g.n = 0;
 	dl_iterate_phdr(find_gallium, &g);
 	for (int k = 0; k < g.n; k++) {
-		// RTLD_NOLOAD: only a reference to the copy already mapped (never dlclosed: the pointer must stay valid)
+		// RTLD_NOLOAD: only a reference to the copy already mapped (never dlclosed once matched: pointer must stay valid)
 		void *h = dlopen(g.path[k], RTLD_NOW | RTLD_NOLOAD);
-		void *f = h ? dlsym(h, "dri2_from_dma_bufs") : NULL;
-		if (!f) continue;
+		if (!h) continue;
+		void *f = dlsym(h, "dri2_from_dma_bufs");
+		if (!f) {
+			dlclose(h);
+			continue;
+		}
 		const char *b = strrchr(g.path[k], '/') + 1;
-		layout_ok = !strncmp(b, "libgallium-26.0.", 16);
-		if (debug && want == 1)
-			fprintf(stderr, "y700-yuv709: %s in pid %d, %s\n", b, getpid(),
-			        layout_ok ? "HD 601 -> 709 active" : "unknown argument layout, passing through");
+		int ok = !strncmp(b, "libgallium-26.0.", 16);
+		*out_layout_ok = ok;
+		if (debug && want == 1) {
+			static int logged_init;
+			if (!__atomic_exchange_n(&logged_init, 1, __ATOMIC_RELAXED))
+				fprintf(stderr, "y700-yuv709: %s in pid %d, %s\n", b, getpid(),
+				        ok ? "HD 601 -> 709 active" : "unknown argument layout, passing through");
+		}
 		return f;
 	}
 	return NULL;
@@ -95,20 +104,23 @@ static void *no_import(void) { return NULL; }
 __attribute__((visibility("hidden"), used)) void *y700_yuv709_fixup(uint64_t *stack, int width, int height, int fourcc) {
 	void *f = __atomic_load_n(&real, __ATOMIC_ACQUIRE);
 	if (!f) {
-		f = lookup_real();
+		int ok = 0;
+		f = lookup_real(&ok);
 		if (!f) {
 			static int told;
 			if (!__atomic_exchange_n(&told, 1, __ATOMIC_RELAXED))
 				fprintf(stderr, "y700-yuv709: no libgallium defines dri2_from_dma_bufs, failing the import\n");
 			return (void *)no_import;
 		}
+		__atomic_store_n(&layout_ok, ok, __ATOMIC_RELAXED);
 		__atomic_store_n(&real, f, __ATOMIC_RELEASE);
 	}
-	if (want == 1 && layout_ok && (fourcc == FOURCC_NV12 || fourcc == FOURCC_YV12 || fourcc == FOURCC_P010) &&
+	if (want == 1 && __atomic_load_n(&layout_ok, __ATOMIC_RELAXED) &&
+	    (fourcc == FOURCC_NV12 || fourcc == FOURCC_YV12 || fourcc == FOURCC_P010) &&
 	    (uint32_t)stack[1] == HINT_601 && (width >= 1280 || height > 576)) {
 		stack[1] = (stack[1] & ~0xffffffffULL) | HINT_709;
-		if (debug && logged < 20) {
-			logged++;
+		if (debug && __atomic_load_n(&logged, __ATOMIC_RELAXED) < 20 &&
+		    __atomic_fetch_add(&logged, 1, __ATOMIC_RELAXED) < 20) {
 			fprintf(stderr, "y700-yuv709: %dx%d fourcc 0x%x: BT.601 hint -> BT.709\n", width, height, fourcc);
 		}
 	}

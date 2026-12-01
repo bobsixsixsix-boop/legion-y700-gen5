@@ -1,0 +1,30 @@
+--- a/wiliwili/source/utils/config_helper.cpp
++++ b/wiliwili/source/utils/config_helper.cpp
+@@ -178,7 +178,8 @@
+     /// bool
+     {SettingItem::APP_SWAP_ABXY, {"app_swap_abxy", {}, {}, 0}},
+     {SettingItem::GAMEPAD_VIBRATION, {"gamepad_vibration", {}, {}, 1}},
+-#if defined(IOS) || defined(__PSV__)
++// y700: touch tablets (wuji, Gen5) run the desktop build: no gamepad hint bar, touch search, unless set otherwise
++#if defined(IOS) || defined(__PSV__) || defined(__linux__)
+     {SettingItem::HIDE_BOTTOM_BAR, {"hide_bottom_bar", {}, {}, 1}},
+ #else
+     {SettingItem::HIDE_BOTTOM_BAR, {"hide_bottom_bar", {}, {}, 0}},
+@@ -198,7 +199,7 @@
+     {SettingItem::PLAYER_BOTTOM_BAR, {"player_bottom_bar", {}, {}, 1}},
+     {SettingItem::PLAYER_HIGHLIGHT_BAR, {"player_highlight_bar", {}, {}, 0}},
+     {SettingItem::PLAYER_SKIP_OPENING_CREDITS, {"player_skip_opening_credits", {}, {}, 1}},
+-    {SettingItem::PLAYER_LOW_QUALITY, {"player_low_quality", {}, {}, 1}},
++    {SettingItem::PLAYER_LOW_QUALITY, {"player_low_quality", {}, {}, 0}},   // y700: 1 upstream (Switch default); tablet has full hwdec
+ #if defined(IOS) || defined(__PSV__) || defined(__SWITCH__)
+     {SettingItem::PLAYER_HWDEC, {"player_hwdec", {}, {}, 1}},
+ #else
+@@ -216,7 +217,7 @@
+     {SettingItem::DANMAKU_FILTER_COLOR, {"danmaku_filter_color", {}, {}, 1}},
+     {SettingItem::DANMAKU_FILTER_ADVANCED, {"danmaku_filter_advanced", {}, {}, 0}},
+     {SettingItem::DANMAKU_SMART_MASK, {"danmaku_smart_mask", {}, {}, 1}},
+-    {SettingItem::SEARCH_TV_MODE, {"search_tv_mode", {}, {}, 1}},
++    {SettingItem::SEARCH_TV_MODE, {"search_tv_mode", {}, {}, 0}},   // y700: 1 upstream (the TV letter grid)
+     {SettingItem::HTTP_PROXY_STATUS, {"http_proxy_status", {}, {}, 0}},
+     {SettingItem::TLS_VERIFY,
+      {"tls_verify",

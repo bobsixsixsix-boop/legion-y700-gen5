@@ -1,0 +1,38 @@
+{
+ "version": 2,
+ "calibrated": true,
+ "date": "2026-12-02",
+ "_doc": "Calibrated from 33 days of real Y700 tablet ledger (697 reconciliation groups; 657 clean groups after excluding 40 dpms=On & dl=off phantom screen-on segments). Keeps measured hardware priors for floor/screen (F_on=330, F_off=147, D_on=600, B), switches CPU/GPU frequency scaling from power 2.2/2.0 to linear 1.0/1.0 (compensating for wall-time-diluted cpufreq time_in_state), raises P_wifi_max to 1500 mW for WCN7860 bulk transfers, and fits Pmax_little / Pmax_big / Pg / k_pkt / A via NNLS.",
+ "_fit": {
+  "rows_total": 697,
+  "rows_clean": 657,
+  "rmse_before_mw": 703.5,
+  "rmse_after_mw": 525.8,
+  "other_7d_before_pct": 24.4,
+  "other_7d_after_pct": 10.5,
+  "floor_off_model_mw": 295.1,
+  "floor_off_learned_mw": 288.4
+ },
+ "coeffs": {
+  "F_on": {"value": 330, "unit": "mW", "src": "实测硬件底噪（2026-12-02 657 组干净段自由拟合复核 ×0.97–1.01，保持不变）", "date": "2026-12-02", "ci95": null},
+  "F_off": {"value": 147, "unit": "mW", "src": "实测硬件底噪（与拟合后的 A=124 组合，熄屏 P25 模型 295.1 mW 对实测 288.4 mW，差 2.3%）", "date": "2026-12-02", "ci95": null},
+  "D_on": {"value": 600, "unit": "mW", "src": "实测亮屏面板底噪（657 组干净段自由拟合复核 ×0.97–1.01，保持不变）", "date": "2026-12-02", "ci95": null},
+  "B": {"value": [[41, 0], [410, 250], [2048, 1620], [4095, 3370]], "unit": "piecewise linear [backlight level 0-4095, mW]; clamp outside the points", "src": "1/10/50/100 % 背光实测曲线（保持不变）", "date": "2026-12-02", "ci95": null},
+  "Pmax_little": {"value": 2265, "unit": "mW per busy core at fmax_little (cpu0-5, cpufreq policy0)", "src": "33 天账本 657 组干净段 NNLS 拟合（cpu_exp=1.0）", "date": "2026-12-02", "ci95": null},
+  "Pmax_big": {"value": 6594, "unit": "mW per busy core at fmax_big (cpu6-7, cpufreq policy6)", "src": "33 天账本 657 组干净段 NNLS 拟合（cpu_exp=1.0，补偿 time_in_state 空闲频率稀释）", "date": "2026-12-02", "ci95": null},
+  "fmax_little": {"value": 3628.8, "unit": "MHz", "src": "cpuinfo_max_freq 3628800 kHz", "date": "2026-10-30", "ci95": null},
+  "fmax_big": {"value": 4608.0, "unit": "MHz", "src": "cpuinfo_max_freq 4608000 kHz", "date": "2026-10-30", "ci95": null},
+  "cpu_exp": {"value": 1.0, "unit": "1 (P_c(f) = Pmax_c * (f / fmax_c) ^ cpu_exp)", "src": "由 2.2 调为线性 1.0：cpufreq time_in_state 按墙钟时间平均，空闲最低频稀释突发忙时频率，高次幂会低估 6–10×", "date": "2026-12-02", "ci95": null},
+  "Pg": {"value": 5554, "unit": "mW of GPU busy time at g_fref_mhz", "src": "33 天账本 657 组干净段 NNLS 拟合（g_exp=1.0，含 GPU+DDR/SoC 负载）", "date": "2026-12-02", "ci95": null},
+  "g_fref_mhz": {"value": 1200, "unit": "MHz", "src": "DESIGN 第 4 节参考频点 1.2 GHz", "date": "2026-10-30", "ci95": null},
+  "g_exp": {"value": 1.0, "unit": "1", "src": "由 2.0 调为线性 1.0，消除中低频 Adreno 840 功耗严重低估", "date": "2026-12-02", "ci95": null},
+  "r_kwin": {"value": 0.05, "unit": "GPU busy s per screen-on s", "src": "开机 28.6 h 实测推算（保持不变）", "date": "2026-10-30", "ci95": null},
+  "kwin_gpu_mhz": {"value": 205, "unit": "MHz", "src": "KWin 合成时的 GPU 频点", "date": "2026-10-30", "ci95": null},
+  "A": {"value": 124, "unit": "mW (wake saturation amplitude)", "src": "33 天账本 657 组干净段 NNLS 拟合（由 150 mW 微调至 124 mW）", "date": "2026-12-02", "ci95": null},
+  "R0": {"value": 130, "unit": "wakeups/s", "src": "DESIGN 第 4 节（保持不变）", "date": "2026-10-30", "ci95": null},
+  "ctx_per_wake": {"value": 1.0, "unit": "context switches per wakeup", "src": "WAKEUPS.md 实测比值", "date": "2026-10-30", "ci95": null},
+  "k_pkt": {"value": 0.475, "unit": "mJ per packet (rx + tx)", "src": "33 天账本 657 组干净段 NNLS 拟合（WCN7860 实测每包能耗）", "date": "2026-12-02", "ci95": null},
+  "P_wifi_max": {"value": 1500, "unit": "mW (cap: k_pkt * pkts <= P_wifi_max * T)", "src": "由 300 mW 提升至 1500 mW，匹配 WCN7860 大文件传输功耗", "date": "2026-12-02", "ci95": null},
+  "V_nom": {"value": 3.87, "unit": "V (E_full = charge_full * V_nom)", "src": "续航速查：约 34 Wh", "date": "2026-10-30", "ci95": null}
+ }
+}

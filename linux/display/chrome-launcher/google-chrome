@@ -1,0 +1,53 @@
+#!/bin/bash
+# y700-chrome-launcher (2026-11-16): installed as /opt/google/chrome/google-chrome; Google's own launcher is moved to
+# google-chrome.distrib by dpkg-divert (install.sh), so a Chrome update lands there and this file stays.
+#
+# Why: Google's launcher reads no flags file, and the tablet's switches (touch UI, Wayland IME, video decode, the
+# frame-callback begin-frame source ...) live only in ~/.local/share/applications/google-chrome.desktop. A Chrome
+# started any other way - above all the web-app launchers Chrome writes itself (Exec=/opt/google/chrome/google-chrome
+# --app-id=...) - ran the whole browser without them: 11-15 21:40 one held the speaker open and kept the system
+# domain off for the night (y700 README, 11-16 巡检).
+#
+# What: when the arguments carry no --enable-features (that is, the caller is not our .desktop, nor a Chrome relaunch
+# of one), take the VAR=value and --switch words of the first Exec= line of that .desktop and put them in front.
+# Then source Google's launcher rather than run it: its $0 stays this file, so CHROME_WRAPPER - which Chrome writes
+# into the web-app launchers it makes - keeps pointing here.
+# Y700_CHROME_REAL (tests) replaces Google's launcher; Y700_CHROME_PRINT=1 prints the arguments instead of starting.
+real=${Y700_CHROME_REAL:-/opt/google/chrome/google-chrome.distrib}
+desk="${XDG_DATA_HOME:-$HOME/.local/share}/applications/google-chrome.desktop"
+
+# Check specifically for our own tablet feature flag (not any arbitrary --enable-features=* passed by a PWA/script).
+ours=0
+for a in "$@"; do
+	case $a in *WaylandExternalBeginFrameSource*|*VaapiVideoDecoder*) ours=1; break ;; esac
+done
+if [ "$ours" = 0 ] && [ -r "$desk" ]; then
+	line=$(grep -m1 '^Exec=' "$desk")
+	# Parse Exec= respecting quotes via python3 shlex (falls back to bash read if python3 unavailable)
+	if command -v python3 >/dev/null 2>&1; then
+		add=()
+		while IFS= read -r -d '' w; do
+			case $w in
+				--*) add+=("$w") ;;
+				[A-Za-z_]*=*) n=${w%%=*}; [[ $n =~ ^[A-Za-z_][A-Za-z0-9_]*$ && -z ${!n+x} ]] && export "$w" ;;
+			esac
+		done < <(python3 -I -c 'import shlex, sys; [sys.stdout.buffer.write(t.encode() + b"\0") for t in shlex.split(sys.argv[1])]' "${line#Exec=}" 2>/dev/null)
+		set -- "${add[@]}" "$@"
+	else
+		read -ra words <<<"${line#Exec=}"
+		add=()
+		for w in "${words[@]}"; do
+			case $w in
+				--*) add+=("$w") ;;
+				[A-Za-z_]*=*) n=${w%%=*}; [[ $n =~ ^[A-Za-z_][A-Za-z0-9_]*$ && -z ${!n+x} ]] && export "$w" ;;
+			esac
+		done
+		set -- "${add[@]}" "$@"
+	fi
+fi
+
+if [ -n "$Y700_CHROME_PRINT" ]; then
+	printf '%s\n' "$@"
+	exit 0
+fi
+. "$real"

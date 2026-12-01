@@ -47,8 +47,8 @@ class TestHelpers(unittest.TestCase):
         self.assertTrue(lb({"status": "Full"}, []).plugged)
         self.assertTrue(lb({"status": "Discharging"}, [0, 1]).plugged)     # a supply says online
         self.assertFalse(lb({"status": "Discharging"}, [0]).plugged)
-        b = lb({"capacity": "x", "model_name": "  "}, [])
-        self.assertEqual((b.pct, b.model_name, b.status), (None, None, "unknown"))
+        b = lb({"capacity": "x", "model_name": "  ", "state_of_health": "100"}, [])
+        self.assertEqual((b.pct, b.model_name, b.status, b.state_of_health), (None, None, "unknown", 100))
 
     def test_battery_txt_type_and_scope(self):
         """a capture that also lists the supplies' type / scope drops what live mode drops: a peripheral's battery

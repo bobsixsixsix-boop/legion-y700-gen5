@@ -329,7 +329,7 @@ CPU、GPU、Wi-Fi 的公式同亮屏池
 
 **视觉**
 - 颜色：底色 #121212，正文 #f2f2f2，次要文字 #9a9a9a，强调色 #2e6bf6，充电 #34c759，屏幕 / 亮屏条 #f2c94c，分隔线 #262626。
-- 圆角不超过 4 px，不用阴影。
+- 圆角照 vivo 的梯子（11-13 作者在 `linux/design/motion-compare-20261113.html` 拍板，原来「不超过 4 px」作废）：分段控件外框 18，里面的指示块四边各缩 4、圆角 14（= 18 − 4，和外框同心）；按钮、行和返回键的按下底色 12；3 px 的占比条两头全圆（1.5）。曲线读数框、骨架占位、组成条这些不可按的小件仍是 1–4。不用阴影。
 - 字号：标题 32，大数字 72 Light，正文 22，次要 18，最小 16。
 
 **横屏**：最大化后实际可用 1600×974，状态栏占 28（shellbar `main.cpp:163`）。左栏 x 56–968，右栏 x 1016–1544，栏间距 48。
@@ -367,9 +367,10 @@ CPU、GPU、Wi-Fi 的公式同亮屏池
 - 组成项（屏幕、基本耗电等）的详情换成一段说明：它是什么、怎么估出来的。屏幕详情加一句「亮度每调低 10%，亮屏每小时约少用 1.0% 电量」，这个数按当时的平均亮度从 B(ℓ) 算。
 
 **交互**
-- 分段切换：指示块滑动 180 ms，`(0.23,1,0.32,1)`；数据直接换，不做动画。
-- 按压反馈：列表行 scale 0.98 + 6 % 白底，120 ms ease-out；按钮 scale 0.96，160 ms（和 `Tile.qml:22` 一致）。
+- 分段切换：指示块滑动 250 ms，vivo 的移动曲线 `(0.25,0.10,0.25,1)`；数据直接换，不做动画。（11-13 前：180 ms，`(0.23,1,0.32,1)`。）
+- 按压反馈：行、按钮、分段文字、返回键、健康行都缩到 0.97，按下 200 ms `(0.25,0.45,0.30,1)`、抬起 250 ms `(0.25,0.45,0.35,1)`（`page/qml/Press.qml`，和控制中心的 `Press.qml` 同一套数）；行和健康行另有 6 % 白底 120 ms 淡入。（11-13 前：行 0.98 / 120 ms，按钮 0.96 / 160 ms。）
 - 详情：进入时 x 位移 +24 → 0 加淡入，220 ms；退出 160 ms。
+- 以上时长都乘系统动画速度（Kirigami `Units.longDuration / 200`：系统设置里调慢就一起慢，「即时」就没有动画）；读数松手后停 1.5 s 是给人看的时间，不乘。
 - 曲线读数：横屏按住即拖；竖屏长按 250 ms 再拖（避免和滚动冲突）。显示 1 px 竖线和「30日 14:20 · 64% · 亮屏」，跟手、不加动画；松手 1.5 s 后用 150 ms 淡出。
 - 返回键 / Esc：在详情里回到列表；在列表里关闭窗口。
 - 报表超过 150 ms 还没回来才出静态骨架，不做闪光。
@@ -856,7 +857,7 @@ y700-battery-report [--json | --text | --fit] [--from DIR] [--now EPOCH] [--tz-o
 | 文件 | 接口 | 职责 |
 |---|---|---|
 | `Main.qml` | 根 `Window`；`property string rangeKey`（初值取 `backend.startRange`，空就是 `"since_full"`）、`property string detailId` | 按 `width > height` 切横竖布局；把 `backend.data.ranges[rangeKey]` 传给各块；处理按键 |
-| `Segmented.qml` | `property var model`（`[{key, label}]`）、`property string current`、`signal picked(string key)` | 分段控件，指示块滑动 180 ms |
+| `Segmented.qml` | `property var model`（`[{key, label}]`）、`property string current`、`signal picked(string key)` | 分段控件，指示块滑动 250 ms |
 | `Summary.qml` | `property var doc`、`property var range`、`property int livePct`、`property string liveStatus`、`property bool livePlugged` | 大数字和三行字；`stale` 时调暗 |
 | `Chart.qml` | `property var range`、`property int tz`、`property var detailBuckets`（null 或某一项的 `buckets`）、`property bool showUncovered` | 曲线、各种带、亮屏条、刻度、图例、按住读数 |
 | `Composition.qml` | `property var range` | 标题、堆叠条、行内图例 |
@@ -1106,7 +1107,7 @@ doc    = out.to_json(rep); errs = contract.validate(doc)   # 不过：出错误�
 - **第 4 条**：
   - user 能跑 `chronyc -n -c tracking`，CSV 最后一个字段是 Leap status，现在是 `Normal`。
   - chrony.conf 里有 `rtcsync` 和 `makestep 1 3`。
-  - **fake-hwclock 是 masked，没在用**，所以对时之前的时间来自 RTC。第 2 节「倒退的点丢掉、两次开机之间的点丢掉」照样适用。
+  - （11-21 更正：原来这里写的「fake-hwclock 是 masked，没在用，对时之前的时间来自 RTC」不对。）masked 的是 `fake-hwclock.service`；开机恢复用的是另一个单元 `fake-hwclock-load.service`，它开着，开机 12.3 秒左右把上次保存的时间拨回来。在那之前约 0.3 秒，钟是 RTC 给的 1970 年；y24 起内核关了 `RTC_HCTOSYS`，没有这一段了（`linux/kernel-y24/NOTES.md`「时钟」）。所以对时之前的时间是上次保存的时间，比真实时间早。第 2 节「倒退的点丢掉、两次开机之间的点丢掉」照样适用。
 - **第 6 条**：Xwayland 在 `session.slice/plasma-kwin_wayland.service` 里，和 KWin 同一个 cgroup，与第 4 节的假设一致。
 - **第 8 条**：背光 `type=raw`。熄屏时 `brightness=332`、`bl_power=4`，所以熄屏时不要累加 `bl`。
 - **第 10 条**：kwinrc 里没有 `BorderlessMaximizedWindows`，最大化的窗口多半带标题栏，要在测试台截图里核。

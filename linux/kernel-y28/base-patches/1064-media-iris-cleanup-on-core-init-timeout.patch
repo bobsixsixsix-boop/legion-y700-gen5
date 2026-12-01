@@ -1,0 +1,74 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: y700 workspace <y700-kbuild@localhost>
+Date: Sun, 29 Nov 2026 05:00:00 +0900
+Subject: [PATCH] media: iris: clean up hardware state on core init failure
+
+In iris_core_init(), if iris_wait_for_system_response() times out or returns
+an error after iris_vpu_power_on() enabled core->irq, the VPU was left
+powered on with core->irq enabled and core->state set to IRIS_CORE_ERROR.
+On the next open, IRIS_CORE_ERROR jumped directly to error: and cleared
+core->state to IRIS_CORE_DEINIT without powering off or disabling core->irq.
+Every subsequent open then called iris_vpu_power_on() -> enable_irq() on an
+already-enabled IRQ ("Unbalanced enable for IRQ"), wedging hardware video
+decode permanently until reboot.
+
+Reinitialize core_init_done before iris_hfi_core_init(), tear down firmware,
+VPU power/IRQ, and HFI queues cleanly when iris_wait_for_system_response()
+fails, and also tear down if IRIS_CORE_ERROR is entered while hw_powered.
+---
+ drivers/media/platform/qcom/iris/iris_core.c | 28 +++++++++++++++++++-
+ 1 file changed, 27 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/media/platform/qcom/iris/iris_core.c b/drivers/media/platform/qcom/iris/iris_core.c
+index 8f778d354..5c36c0f82 100644
+--- a/drivers/media/platform/qcom/iris/iris_core.c
++++ b/drivers/media/platform/qcom/iris/iris_core.c
+@@ -61,6 +61,15 @@ int iris_core_init(struct iris_core *core)
+ 		ret = 0;
+ 		goto exit;
+ 	} else if (core->state == IRIS_CORE_ERROR) {
++		if (core->hw_powered) {
++			iris_fw_unload(core);
++			iris_vpu_power_off(core);
++			iris_hfi_queues_deinit(core);
++			core->state = IRIS_CORE_DEINIT;
++			mutex_unlock(&core->lock);
++			synchronize_irq(core->irq);
++			return -EINVAL;
++		}
+ 		ret = -EINVAL;
+ 		goto error;
+ 	}
+@@ -89,13 +98,29 @@ int iris_core_init(struct iris_core *core)
+ 
+ 	core->iris_firmware_data->init_hfi_ops(core);
+ 
++	reinit_completion(&core->core_init_done);
+ 	ret = iris_hfi_core_init(core);
+ 	if (ret)
+ 		goto error_unload_fw;
+ 
+ 	mutex_unlock(&core->lock);
+ 
+-	return iris_wait_for_system_response(core);
++	ret = iris_wait_for_system_response(core);
++	if (ret) {
++		mutex_lock(&core->lock);
++		if (core->state != IRIS_CORE_DEINIT) {
++			iris_fw_unload(core);
++			if (core->hw_powered)
++				iris_vpu_power_off(core);
++			iris_hfi_queues_deinit(core);
++			core->state = IRIS_CORE_DEINIT;
++		}
++		mutex_unlock(&core->lock);
++		synchronize_irq(core->irq);
++		return ret;
++	}
++
++	return 0;
+ 
+ error_unload_fw:
+ 	iris_fw_unload(core);
+-- 
+2.43.0

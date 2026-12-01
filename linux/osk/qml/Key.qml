@@ -23,16 +23,16 @@ Item {
     property alias glowLayer: glowLayer
     readonly property bool fnKey: !!def.fn && !accent
 
-    // lip: 1 px below the face
+    // lip: 1 px below the face (anchored to parent so face sinks into lip on light skins via GPU translate)
     Rectangle {
-        anchors.fill: face; anchors.topMargin: 1 * key.u; anchors.bottomMargin: -1 * key.u
+        anchors.fill: parent; anchors.topMargin: 1 * key.u; anchors.bottomMargin: -1 * key.u
         radius: face.radius
         color: key.accent ? Theme.accLip : (key.down ? Theme.lipP : Theme.lip)
     }
     Rectangle {
         id: face
         anchors.fill: parent
-        anchors.topMargin: key.down && Theme.pressSinks ? 0.5 * key.u : 0
+        transform: Translate { y: key.down && Theme.pressSinks ? 1 * key.u : 0 }
         radius: 6 * key.u
         clip: true
         color: key.cursorTint ? Theme.accSoft

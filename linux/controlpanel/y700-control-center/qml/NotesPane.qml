@@ -13,22 +13,22 @@ import org.kde.notificationmanager as NotificationManager
 
 Item {
     id: pane
+    readonly property real k: Kirigami.Units.longDuration / 200   // the system's animation speed (see Main.qml)
     signal invoked()          // a notification's action ran: the curtain closes
     property var now: new Date()
     readonly property int count: list.count
 
-    // the model, rebuilt when the server changes owner (backend.notifyGen): the watcher registration lives in
-    // the old owner. The old model must be gone before the new one registers /NotificationWatcher again.
-    property var model: null
-    Component { id: modelComp; NotificationManager.WatchedNotificationsModel {} }
-    Component.onCompleted: model = modelComp.createObject(pane)
+    // Single long-lived model: libnotificationmanager's WatchedNotificationsModel leaks its Private QObject
+    // (registered on /NotificationWatcher) if destroyed, causing SIGSEGV/SIGBUS on the next Notify.
+    // When org.freedesktop.Notifications changes owner, Backend calls RegisterWatcher() directly and bumps
+    // notifyGen so we clear stale IDs from the previous server owner without destroying the model.
+    NotificationManager.WatchedNotificationsModel { id: model }
     readonly property int gen: backend.notifyGen
-    onGenChanged: { if (model) { model.destroy(); model = null } rebuild.restart() }
-    Timer { id: rebuild; interval: 1500; onTriggered: if (!pane.model) pane.model = modelComp.createObject(pane) }
+    onGenChanged: clearAll()
     // the model appends (newest last); the list shows newest first
     KItemModels.KSortFilterProxyModel {
         id: sorted
-        sourceModel: pane.model
+        sourceModel: model
         sortRoleName: "created"
         sortOrder: Qt.DescendingOrder
     }
@@ -65,10 +65,10 @@ Item {
             visible: pane.count > 0
             Layout.preferredWidth: clearText.implicitWidth + 32; Layout.preferredHeight: 36; radius: 18
             color: Qt.rgba(1, 1, 1, clearTap.pressed ? 0.22 : 0.12)
-            scale: clearTap.pressed ? 0.96 : 1
-            Behavior on scale { NumberAnimation { duration: 160; easing.type: Easing.OutCubic } }
+            scale: clearTap.pressed ? 0.97 : 1
+            Press on scale {}
             Text { id: clearText; anchors.centerIn: parent; text: "清除"; color: "white"; font.pixelSize: 15; font.weight: Font.DemiBold }
-            TapHandler { id: clearTap; gesturePolicy: TapHandler.ReleaseWithinBounds; onTapped: { backend.haptic(); pane.clearAll() } }
+            TapHandler { id: clearTap; margin: 10; gesturePolicy: TapHandler.ReleaseWithinBounds; onTapped: { backend.haptic(); pane.clearAll() } }
         }
     }
 
@@ -87,9 +87,9 @@ Item {
         clip: true
         spacing: 10
         boundsBehavior: Flickable.StopAtBounds
-        add: Transition { NumberAnimation { property: "opacity"; from: 0; to: 1; duration: 200; easing.type: Easing.OutCubic } }
-        remove: Transition { NumberAnimation { property: "opacity"; to: 0; duration: 150 } }
-        displaced: Transition { NumberAnimation { properties: "y"; duration: 220; easing.type: Easing.OutCubic } }
+        add: Transition { NumberAnimation { property: "opacity"; from: 0; to: 1; duration: 200 * pane.k; easing.type: Easing.OutCubic } }
+        remove: Transition { NumberAnimation { property: "opacity"; to: 0; duration: 150 * pane.k; easing.type: Easing.OutCubic } }
+        displaced: Transition { NumberAnimation { properties: "y"; duration: 220 * pane.k; easing.type: Easing.OutCubic } }
 
         delegate: Item {
             id: card
@@ -101,14 +101,18 @@ Item {
 
             Rectangle {
                 id: box
+                property real dx: 0
+                property real flyAlpha: 1
                 width: parent.width
                 height: col.implicitHeight + 28
                 radius: 16
-                color: Qt.rgba(1, 1, 1, tap.pressed ? 0.20 : 0.12)
-                Behavior on color { ColorAnimation { duration: 120 } }
-                x: drag.active ? drag.dx : 0
-                opacity: 1 - Math.min(0.6, Math.abs(x) / width)
-                Behavior on x { enabled: !drag.active; NumberAnimation { duration: 200; easing.type: Easing.OutCubic } }
+                color: Qt.rgba(1, 1, 1, tap.pressed && card.canOpen ? 0.20 : 0.12)
+                Behavior on color { ColorAnimation { duration: 120 * pane.k; easing.type: Easing.OutCubic } }
+                scale: tap.pressed && card.canOpen ? 0.98 : 1
+                Press on scale {}
+                transform: Translate { x: box.dx }
+                Behavior on dx { enabled: !drag.active && !flyOut.running; NumberAnimation { duration: 200 * pane.k; easing.type: Easing.OutCubic } }
+                opacity: flyAlpha * (1 - Math.min(0.7, Math.abs(dx) / Math.max(1, width)))
 
                 ColumnLayout {
                     id: col
@@ -163,30 +167,54 @@ Item {
 
                 TapHandler {
                     id: tap
+                    enabled: card.canOpen && !flyOut.running
                     gesturePolicy: TapHandler.ReleaseWithinBounds
                     onTapped: {
-                        if (!card.canOpen) return
                         backend.haptic()
-                        pane.model.invokeDefaultAction(card.model.notificationId, NotificationManager.Notifications.None)
+                        model.invokeDefaultAction(card.model.notificationId, NotificationManager.Notifications.None)
                         pane.invoked()
                     }
                 }
-                // sideways past a third of the card (or a flick) removes it. The offset and speed are kept from the
-                // last move: by the time onActiveChanged says the drag ended, activeTranslation is back to 0 and the
-                // centroid's velocity is ~0 (Qt 6.10, seen in the sb-bed).
+                // sideways past a third of the card (or a flick) flies it out then removes it. The offset and speed
+                // are kept from the last move (with 80 ms staleness decay) because Qt 6.10 zeroes activeTranslation
+                // and velocity by the time onActiveChanged fires.
                 DragHandler {
                     id: drag
                     target: null
+                    enabled: !flyOut.running
                     yAxis.enabled: false
-                    property real dx: 0
                     property real vx: 0
-                    onCentroidChanged: if (active) { dx = centroid.scenePosition.x - centroid.scenePressPosition.x; vx = centroid.velocity.x }
-                    onActiveChanged: if (active) { dx = centroid.scenePosition.x - centroid.scenePressPosition.x; vx = 0 } else {
-                        if (Math.abs(dx) > box.width / 3 || (Math.abs(dx) > 40 && Math.abs(vx) > 600)) {
+                    property real lastMoveMs: 0
+                    onCentroidChanged: if (active) {
+                        box.dx = centroid.scenePosition.x - centroid.scenePressPosition.x
+                        vx = centroid.velocity.x
+                        lastMoveMs = Date.now()
+                    }
+                    onActiveChanged: if (active) {
+                        box.dx = centroid.scenePosition.x - centroid.scenePressPosition.x
+                        vx = 0
+                        lastMoveMs = Date.now()
+                    } else {
+                        const effVx = Date.now() - lastMoveMs > 80 ? 0 : vx
+                        if (Math.abs(box.dx) > box.width / 3 || (Math.abs(box.dx) > 40 && Math.abs(effVx) > 600)) {
                             backend.haptic()
-                            pane.model.close(card.model.notificationId)
+                            flyOut.dismissId = card.model.notificationId
+                            flyOut.tx = box.dx >= 0 ? box.width : -box.width
+                            flyOut.start()
+                        } else {
+                            box.dx = 0
                         }
                     }
+                }
+                SequentialAnimation {
+                    id: flyOut
+                    property real tx: 0
+                    property int dismissId: -1
+                    ParallelAnimation {
+                        NumberAnimation { target: box; property: "dx"; to: flyOut.tx; duration: 140 * pane.k; easing.type: Easing.BezierSpline; easing.bezierCurve: [0.23, 1, 0.32, 1, 1, 1] }
+                        NumberAnimation { target: box; property: "flyAlpha"; to: 0; duration: 140 * pane.k; easing.type: Easing.OutCubic }
+                    }
+                    ScriptAction { script: if (flyOut.dismissId >= 0) model.close(flyOut.dismissId) }
                 }
             }
         }

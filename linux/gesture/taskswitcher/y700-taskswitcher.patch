@@ -1,6 +1,6 @@
 --- a/contents/ui/main.qml
 +++ b/contents/ui/main.qml
-@@ -12,18 +12,104 @@
+@@ -12,18 +12,112 @@
  SceneEffect {
      id: root
  
@@ -28,6 +28,10 @@
 +    // y700Update in the root's onCompleted crashed kwin_wayland at every login, five times, then SDDM
 +    // gave up and showed the greeter). The first update runs right after init() instead.
 +    property bool y700Ready: false
++    // When the finger's swipe on the edge began (2026-11-13). The view it brings up takes ~100 ms to build and
++    // gets what the finger did meanwhile in one go afterwards; it times the swipe's first position with this
++    // (TaskSwitcher.edgeT0), not with the moment it was let through.
++    property real y700EdgeT0: 0
 +    function y700IsBlocker(w) {
 +        return !!w && (w.inputMethod || y700Blockers.indexOf(w.resourceClass) >= 0);
 +    }
@@ -58,7 +62,10 @@
 +    }
 +    Connections {
 +        target: taskSwitcherState
-+        function onGestureInProgressChanged() { root.y700Apply(false); }
++        function onGestureInProgressChanged() {
++            if (taskSwitcherState.gestureInProgress) root.y700EdgeT0 = Date.now();
++            root.y700Apply(false);
++        }
 +    }
 +    // y700: install.sh writes the patch's hash here. KWin keeps compiled QML in memory by file URL, so a
 +    // reinstall only takes effect after the next login (KWin restart); the checklist compares this
@@ -75,6 +82,7 @@
          id: taskSwitcher
          state: taskSwitcherState
 +        appQuit: y700AppQuit
++        edgeT0: root.y700EdgeT0
 +        Component.onCompleted: root.y700Views++
 +        Connections {
 +            target: root

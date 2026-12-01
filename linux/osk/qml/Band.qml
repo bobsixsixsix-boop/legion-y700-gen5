@@ -28,7 +28,7 @@ Item {
         anchors.fill: parent
         opacity: kb.composing ? 0 : 1
         visible: opacity > 0
-        Behavior on opacity { NumberAnimation { duration: 140 } }
+        Behavior on opacity { NumberAnimation { duration: 140; easing.type: Easing.OutCubic } }
         Repeater {
             model: band.tools
             delegate: TBtn {
@@ -67,7 +67,7 @@ Item {
         anchors.fill: parent
         opacity: kb.composing ? 1 : 0
         visible: opacity > 0
-        Behavior on opacity { NumberAnimation { duration: 140 } }
+        Behavior on opacity { NumberAnimation { duration: 140; easing.type: Easing.OutCubic } }
         Text {
             id: pinyin
             x: 16 * band.u; y: 6 * band.u; height: 20 * band.u
@@ -91,7 +91,7 @@ Item {
                 required property string modelData
                 required property int index
                 width: Math.max(56 * band.u, label.implicitWidth + 40 * band.u); height: cands.height
-                Rectangle { anchors.centerIn: parent; width: parent.width; height: 46 * band.u; radius: 10 * band.u; color: tap.pressed ? Theme.card : "transparent" }
+                Rectangle { anchors.centerIn: parent; width: parent.width; height: Math.min(46 * band.u, parent.height - 4 * band.u); radius: 10 * band.u; color: tap.pressed ? Theme.card : "transparent" }
                 Text {
                     id: label
                     anchors.centerIn: parent
@@ -135,10 +135,13 @@ Item {
                     readonly property bool can: modelData[1] ? osk.hasNext : osk.hasPrev
                     width: 48 * band.u; height: pager.height
                     opacity: can ? 1 : 0.3
+                    scale: pTap.pressed ? 0.92 : 1
+                    Behavior on scale { NumberAnimation { duration: 140; easing.type: Easing.OutCubic } }
                     Image { anchors.centerIn: parent; width: 22 * band.u; height: width
                             sourceSize: Qt.size(Math.round(width * Screen.devicePixelRatio), Math.round(width * Screen.devicePixelRatio))
                             source: Theme.ic(modelData[0], Theme.icon2, 2) }
                     TapHandler {
+                        id: pTap
                         enabled: parent.can
                         gesturePolicy: TapHandler.ReleaseWithinBounds
                         onPressedChanged: if (pressed) { kb.click("tool"); kb.haptic(band.sideOf(parent), "key") }
@@ -151,11 +154,14 @@ Item {
             id: more
             anchors.right: parent.right
             y: 26 * band.u; width: 60 * band.u; height: parent.height - y
+            scale: moreTap.pressed ? 0.92 : 1
+            Behavior on scale { NumberAnimation { duration: 140; easing.type: Easing.OutCubic } }
             Rectangle { x: 0; y: 11 * band.u; width: 1; height: parent.height - 22 * band.u; color: Theme.sep }
             Image { anchors.centerIn: parent; width: 24 * band.u; height: width
                     sourceSize: Qt.size(Math.round(width * Screen.devicePixelRatio), Math.round(width * Screen.devicePixelRatio))
                     source: Theme.ic("candidate_more", Theme.icon2, 2) }
             TapHandler {
+                id: moreTap
                 gesturePolicy: TapHandler.ReleaseWithinBounds
                 onPressedChanged: if (pressed) { kb.click("expand"); kb.haptic("R", "key") }
                 onTapped: kb.openPanel("cands")
@@ -171,11 +177,29 @@ Item {
         enabled: kb.mode !== "float"
         target: null
         xAxis.enabled: false
-        grabPermissions: PointerHandler.CanTakeOverFromAnything
+        property bool dismissed: false
+        grabPermissions: PointerHandler.ApprovesTakeOverByAnything
         onTranslationChanged: {
-            if (translation.y > 0) kb.pullY = Math.min(translation.y, 140 * band.u) * 0.6
-            if (translation.y >= 70 * band.u && active) { kb.pullY = 0; kb.hideKeyboard() }
+            if (dismissed || !osk.shown) return
+            if (translation.y > 0 && translation.y > Math.abs(translation.x)) {
+                kb.pullActive = true
+                kb.pullY = Math.min(translation.y, 140 * band.u) * 0.6
+            }
         }
-        onActiveChanged: if (!active) kb.pullY = 0
+        onActiveChanged: {
+            if (active) return
+            kb.pullActive = false
+            if (!dismissed && osk.shown && translation.y >= 70 * band.u) {
+                dismissed = true
+                kb.hideKeyboard()
+            } else if (!dismissed) {
+                kb.pullY = 0
+            }
+            dismissed = false
+        }
+    }
+    Connections {
+        target: osk
+        function onShownChanged() { if (osk.shown) { kb.pullActive = false; kb.pullY = 0 } }
     }
 }

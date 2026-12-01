@@ -85,17 +85,26 @@ Window {
     // binding on it reads the old number - a lone notification read 0 and stayed hidden until the next one came,
     // then both showed (bed and the real journal, 10-31: banners only ever in pairs). The outer model's own row
     // signals come once the row is in.
+    function expireAll() {
+        for (let k = 0; k < 200 && notes.rowCount() > 0; k++) notes.expire(notes.index(0, 0));
+    }
     property int rows: 0
     Connections {
         target: notes
-        function onRowsInserted() { win.rows = notes.rowCount() }
+        function onRowsInserted() {
+            win.rows = notes.rowCount();
+            if (shell.ccOpen) Qt.callLater(win.expireAll);
+        }
         function onRowsRemoved() { win.rows = notes.rowCount() }
         function onModelReset() { win.rows = notes.rowCount() }
         function onLayoutChanged() { win.rows = notes.rowCount() }
     }
     readonly property bool want: r.ready && !shell.ccOpen && rows > 0
     onWantChanged: if (!want) linger.restart()
-    Timer { id: linger; interval: 240 }
+    // every duration here is times k, the system's animation speed (Kirigami's longDuration: 200 ms at 1x); so
+    // is the time the window stays mapped for the last card's way out
+    readonly property real k: Kirigami.Units.longDuration / 200
+    Timer { id: linger; interval: Math.ceil(240 * win.k) }
     visible: want || (r.ready && !shell.ccOpen && linger.running)
 
     // the curtain shows them all: the banners are done, and so are the ones waiting behind the three. Row 0 until
@@ -105,8 +114,7 @@ Window {
     Connections {
         target: shell
         function onCcOpenChanged() {
-            if (!shell.ccOpen) return;
-            for (let k = 0; k < 200 && notes.rowCount() > 0; k++) notes.expire(notes.index(0, 0));
+            win.expireAll();
         }
         // switched on: the banners up now are done as under the curtain (they would come back when it goes off)
         function onDndToggleRequested() {
@@ -132,13 +140,14 @@ Window {
         }
     }
 
-    // blur + input follow the cards (while they come in, move down and fade out)
+    // blur + input follow the cards (while they come in, move down, follow the finger and fade out). A card under
+    // half visible has none: the blur stayed where a swiped card had been, a plain patch left behind (wuji 11-14)
     function sync() {
         if (!visible) return;
         const rects = [];
         for (const c of list.contentItem.children) {
-            if (!c.isCard) continue;
-            rects.push({ x: Math.round(list.x + c.x), y: Math.round(list.y + c.y), w: Math.round(c.width), h: Math.round(c.height) });
+            if (!c.isCard || c.opacity * c.shown < 0.5) continue;
+            rects.push({ x: Math.round(list.x + c.x + c.offX), y: Math.round(list.y + c.y + c.offY), w: Math.round(c.width), h: Math.round(c.height) });
         }
         shell.setBlurRects(win, rects, win.radius);
         shell.setInputRects(win, rects);
@@ -156,15 +165,15 @@ Window {
         onCountChanged: Qt.callLater(win.sync)
         // in: from 40 px above its place (the mockup); out: a fade with a touch of shrink, never from nothing
         add: Transition {
-            NumberAnimation { property: "opacity"; from: 0; to: 1; duration: 200 }
-            NumberAnimation { property: "y"; from: -40; duration: 260; easing.type: Easing.BezierSpline; easing.bezierCurve: [0.23, 1, 0.32, 1, 1, 1] }
+            NumberAnimation { property: "opacity"; from: 0; to: 1; duration: 200 * win.k; easing.type: Easing.OutCubic }
+            NumberAnimation { property: "y"; from: -40; duration: 260 * win.k; easing.type: Easing.BezierSpline; easing.bezierCurve: [0.23, 1, 0.32, 1, 1, 1] }
         }
         displaced: Transition {
-            NumberAnimation { property: "y"; duration: 220; easing.type: Easing.BezierSpline; easing.bezierCurve: [0.23, 1, 0.32, 1, 1, 1] }
+            NumberAnimation { property: "y"; duration: 220 * win.k; easing.type: Easing.BezierSpline; easing.bezierCurve: [0.23, 1, 0.32, 1, 1, 1] }
         }
         remove: Transition {
-            NumberAnimation { property: "opacity"; to: 0; duration: 180 }
-            NumberAnimation { property: "scale"; to: 0.96; duration: 180; easing.type: Easing.BezierSpline; easing.bezierCurve: [0.23, 1, 0.32, 1, 1, 1] }
+            NumberAnimation { property: "opacity"; to: 0; duration: 180 * win.k; easing.type: Easing.OutCubic }
+            NumberAnimation { property: "scale"; to: 0.96; duration: 180 * win.k; easing.type: Easing.BezierSpline; easing.bezierCurve: [0.23, 1, 0.32, 1, 1, 1] }
         }
         delegate: Banner {}
     }
@@ -174,10 +183,18 @@ Window {
         required property int index
         required property var model
         readonly property bool isCard: true
+        readonly property real offX: body.dx
+        readonly property real offY: body.dy
+        readonly property real shown: body.opacity
         width: list.width
         height: body.height
         onYChanged: Qt.callLater(win.sync)
         onHeightChanged: Qt.callLater(win.sync)
+        onOffXChanged: Qt.callLater(win.sync)
+        onOffYChanged: Qt.callLater(win.sync)
+        onShownChanged: Qt.callLater(win.sync)
+        onOpacityChanged: Qt.callLater(win.sync)
+        Component.onDestruction: Qt.callLater(win.sync)
         Component.onCompleted: shell.log("banner + " + model.summary)
         function expire() { notes.expire(notes.index(card.index, 0)) }
 
@@ -188,22 +205,30 @@ Window {
         Timer {
             id: clock
             interval: card.ttl
-            running: card.model.timeout !== 0 && win.visible && !tap.pressed && !drag.active && !flyOut.running
+            running: card.model.timeout !== 0 && win.visible && !tap.pressed && body.pillsPressed === 0 && !drag.active && !flyOut.running
             onTriggered: { shell.log("banner expired: " + card.model.summary); card.expire() }
         }
 
         Item {
             id: body
+            property int pillsPressed: 0
+            property real flyAlpha: 1
+            readonly property real dragAlpha: drag.active
+                ? Math.max(0.45, 1 - Math.max(Math.abs(dx) / Math.max(1, width), Math.max(0, -dy) / Math.max(1, height + 40)) * 0.6)
+                : 1
+            opacity: flyAlpha * dragAlpha
             width: card.width
             height: Math.max(44, column.height) + 32
-            scale: tap.pressed ? 0.97 : 1
-            Behavior on scale { NumberAnimation { duration: 160; easing.type: Easing.BezierSpline; easing.bezierCurve: [0.23, 1, 0.32, 1, 1, 1] } }
+            // the press feedback of the whole shell (Press.qml: vivo's pair of curves; 11-13, before: 160 ms on
+            // (0.23, 1, 0.32, 1) both ways, and 0.96 on the action pills); skip while an action pill owns the press
+            scale: tap.pressed && pillsPressed === 0 ? 0.97 : 1
+            Press on scale {}
             // the finger moves the card; let go short of the threshold and it comes back, past it and it leaves
             property real dx: 0
             property real dy: 0
             transform: Translate { x: body.dx; y: body.dy }
-            Behavior on dx { enabled: !drag.active && !flyOut.running; NumberAnimation { duration: 200; easing.type: Easing.BezierSpline; easing.bezierCurve: [0.23, 1, 0.32, 1, 1, 1] } }
-            Behavior on dy { enabled: !drag.active && !flyOut.running; NumberAnimation { duration: 200; easing.type: Easing.BezierSpline; easing.bezierCurve: [0.23, 1, 0.32, 1, 1, 1] } }
+            Behavior on dx { enabled: !drag.active && !flyOut.running; NumberAnimation { duration: 200 * win.k; easing.type: Easing.BezierSpline; easing.bezierCurve: [0.23, 1, 0.32, 1, 1, 1] } }
+            Behavior on dy { enabled: !drag.active && !flyOut.running; NumberAnimation { duration: 200 * win.k; easing.type: Easing.BezierSpline; easing.bezierCurve: [0.23, 1, 0.32, 1, 1, 1] } }
 
             Rectangle {   // material: a tint over the blur behind, a 1 px rim (the mockup's banner)
                 anchors.fill: parent
@@ -270,8 +295,8 @@ Window {
                             width: pillText.implicitWidth + 28
                             radius: 15
                             color: Qt.rgba(1, 1, 1, pillTap.pressed ? 0.26 : 0.16)
-                            scale: pillTap.pressed ? 0.96 : 1
-                            Behavior on scale { NumberAnimation { duration: 160; easing.type: Easing.BezierSpline; easing.bezierCurve: [0.23, 1, 0.32, 1, 1, 1] } }
+                            scale: pillTap.pressed ? 0.97 : 1
+                            Press on scale {}
                             Text {
                                 id: pillText
                                 anchors.centerIn: parent
@@ -282,7 +307,16 @@ Window {
                             }
                             TapHandler {
                                 id: pillTap
+                                margin: 8
+                                gesturePolicy: TapHandler.ReleaseWithinBounds
+                                property bool counted: false
+                                onPressedChanged: {
+                                    if (pressed && !counted) { counted = true; body.pillsPressed++; }
+                                    else if (!pressed && counted) { counted = false; body.pillsPressed = Math.max(0, body.pillsPressed - 1); }
+                                }
+                                Component.onDestruction: if (counted) body.pillsPressed = Math.max(0, body.pillsPressed - 1)
                                 onTapped: {
+                                    shell.haptic();
                                     shell.log("banner action: " + pill.modelData);
                                     notes.invokeAction(notes.index(card.index, 0), card.model.actionNames[pill.index],
                                                        NotificationManager.Notifications.Close);
@@ -304,8 +338,11 @@ Window {
             TapHandler {
                 id: tap
                 onTapped: (eventPoint) => {
-                    // a tap on a pill is the pill's (both handlers see it: this one lets it be)
-                    if (actions.visible && actions.contains(actions.mapFromItem(body, eventPoint.position))) return;
+                    // a tap on or within 8 px of a pill is the pill's (both handlers see it: this one lets it be)
+                    if (actions.visible) {
+                        const ap = actions.mapFromItem(body, eventPoint.position);
+                        if (ap.x >= -8 && ap.x <= actions.width + 8 && ap.y >= -8 && ap.y <= actions.height + 8) return;
+                    }
                     shell.log("banner tapped: " + card.model.summary);
                     if (card.model.hasDefaultAction) notes.invokeDefaultAction(notes.index(card.index, 0), NotificationManager.Notifications.Close);
                     else card.expire();
@@ -314,13 +351,41 @@ Window {
             DragHandler {
                 id: drag
                 target: null
-                onActiveTranslationChanged: if (active) { body.dx = activeTranslation.x; body.dy = Math.min(0, activeTranslation.y) }
+                property string axis: ""
+                property real lastVx: 0
+                property real lastVy: 0
+                property real lastMoveMs: 0
+                onCentroidChanged: if (active) {
+                    lastVx = centroid.velocity.x;
+                    lastVy = centroid.velocity.y;
+                    lastMoveMs = Date.now();
+                }
+                onActiveTranslationChanged: if (active) {
+                    const tx = activeTranslation.x, ty = activeTranslation.y;
+                    if (axis === "" && (Math.abs(tx) > 8 || Math.abs(ty) > 8))
+                        axis = Math.abs(tx) > Math.abs(ty) ? "x" : "y";
+                    if (axis === "x") {
+                        body.dx = tx;
+                        body.dy = 0;
+                    } else if (axis === "y") {
+                        body.dx = 0;
+                        body.dy = ty > 0 ? Math.pow(ty, 0.7) * 0.5 : ty;
+                    } else {
+                        body.dx = tx;
+                        body.dy = ty > 0 ? Math.pow(ty, 0.7) * 0.5 : ty;
+                    }
+                }
                 onActiveChanged: {
-                    if (active) return;
-                    if (body.dy < -40 || Math.abs(body.dx) > 120) {
+                    if (active) { axis = ""; lastVx = 0; lastVy = 0; lastMoveMs = Date.now(); return; }
+                    const stale = Date.now() - lastMoveMs > 80;
+                    const vx = stale ? 0 : lastVx, vy = stale ? 0 : lastVy;
+                    const upOut = axis !== "x" && (body.dy < -40 || (body.dy < -12 && vy < -450));
+                    const sideOut = axis !== "y" && (Math.abs(body.dx) > 120 || (Math.abs(body.dx) > 36 && Math.abs(vx) > 650));
+                    if (upOut || sideOut) {
+                        shell.haptic();
                         shell.log("banner swiped: " + card.model.summary);
-                        flyOut.tx = Math.abs(body.dx) > 120 ? (body.dx > 0 ? body.width : -body.width) : body.dx;
-                        flyOut.ty = body.dy < -40 ? -(card.y + win.cardTop + body.height) : body.dy;
+                        flyOut.tx = sideOut ? (body.dx >= 0 ? body.width : -body.width) : body.dx;
+                        flyOut.ty = upOut ? -(card.y + win.cardTop + body.height) : body.dy;
                         flyOut.start();
                     } else {
                         body.dx = 0; body.dy = 0;
@@ -333,9 +398,9 @@ Window {
                 property real tx: 0
                 property real ty: 0
                 ParallelAnimation {
-                    NumberAnimation { target: body; property: "dx"; to: flyOut.tx; duration: 160; easing.type: Easing.BezierSpline; easing.bezierCurve: [0.23, 1, 0.32, 1, 1, 1] }
-                    NumberAnimation { target: body; property: "dy"; to: flyOut.ty; duration: 160; easing.type: Easing.BezierSpline; easing.bezierCurve: [0.23, 1, 0.32, 1, 1, 1] }
-                    NumberAnimation { target: body; property: "opacity"; to: 0; duration: 160 }
+                    NumberAnimation { target: body; property: "dx"; to: flyOut.tx; duration: 160 * win.k; easing.type: Easing.BezierSpline; easing.bezierCurve: [0.23, 1, 0.32, 1, 1, 1] }
+                    NumberAnimation { target: body; property: "dy"; to: flyOut.ty; duration: 160 * win.k; easing.type: Easing.BezierSpline; easing.bezierCurve: [0.23, 1, 0.32, 1, 1, 1] }
+                    NumberAnimation { target: body; property: "flyAlpha"; to: 0; duration: 160 * win.k; easing.type: Easing.OutCubic }
                 }
                 ScriptAction { script: card.expire() }
             }

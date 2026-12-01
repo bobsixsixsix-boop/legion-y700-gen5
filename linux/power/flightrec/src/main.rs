@@ -180,6 +180,14 @@ struct Recorder {
     bat: Gauge,
 }
 
+fn find_dpms_path() -> Option<String> {
+    fs::read_dir("/sys/class/drm").into_iter().flatten().flatten().find_map(|e| {
+        let n = e.file_name().to_string_lossy().into_owned();
+        (n.starts_with("card") && n.contains("-DSI-") && e.path().join("dpms").exists())
+            .then(|| e.path().join("dpms").to_string_lossy().into_owned())
+    })
+}
+
 impl Recorder {
     fn new() -> Self {
         let mut cpus: Vec<(usize, usize, Vec<usize>)> = vec![];
@@ -208,12 +216,7 @@ impl Recorder {
                 idle_files.push((*cl, *idx, format!("{base}/usage"), format!("{base}/rejected")));
             }
         }
-        let dpms_path = fs::read_dir("/sys/class/drm").into_iter().flatten().flatten().find_map(|e| {
-            let n = e.file_name().to_string_lossy().into_owned();
-            (n.starts_with("card") && n.contains("-DSI-") && e.path().join("dpms").exists())
-                .then(|| e.path().join("dpms").to_string_lossy().into_owned())
-        });
-        Recorder { f: Files::new(), idle_files, dpms_path, bat: Gauge { at: -1e9, ..Default::default() } }
+        Recorder { f: Files::new(), idle_files, dpms_path: find_dpms_path(), bat: Gauge { at: -1e9, ..Default::default() } }
     }
 
     fn sample(&mut self) -> Sample {
@@ -300,8 +303,17 @@ impl Recorder {
         s.bat_mw = -(self.bat.uv / 1e6) * (self.bat.ua / 1e6) * 1000.0; // + = drawn from the battery
         s.bat_ok = self.bat.ok;
         s.bat_st = self.bat.status.clone();
+        if self.dpms_path.is_none() {
+            self.dpms_path = find_dpms_path();
+        }
         s.dpms = match self.dpms_path.clone() {
-            Some(p) => self.f.read(&p).unwrap_or_else(|| "?".into()),
+            Some(p) => match self.f.read(&p) {
+                Some(v) => v,
+                None => {
+                    self.dpms_path = None;
+                    "?".into()
+                }
+            },
             None => "?".into(),
         };
         s.up = self.f.read("/proc/uptime").and_then(|u| u.split_whitespace().next().map(str::to_string)).unwrap_or_else(|| "0".into());

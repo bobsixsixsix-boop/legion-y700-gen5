@@ -163,8 +163,17 @@ WlBlurWindow::WlBlurWindow(QWindow *win) : QObject(win), m_win(win)
     if (win->handle()) attach();                   // else the first show creates it: QEvent::PlatformSurface
 }
 
-void WlBlurWindow::setRegion(const QRegion &region)
+QRegion blurFit(const QRegion &region, const QWindow *win)
 {
+    if (region.isEmpty() || !win) return region;
+    const QRect box = (region & QRect(0, 0, win->width(), win->height())).boundingRect();
+    if (box.isEmpty()) return region;              // wholly outside: nothing to blur, nothing to allocate
+    return qMin(box.width(), box.height()) * win->devicePixelRatio() < 18 ? QRegion() : region;
+}
+
+void WlBlurWindow::setRegion(const QRegion &given)
+{
+    const QRegion region = blurFit(given, m_win);  // the slivers of successive frames are all the same unset
     if (region == m_region) return;
     m_region = region;
     m_dirty = true;

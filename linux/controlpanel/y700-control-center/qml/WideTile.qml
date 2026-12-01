@@ -4,9 +4,11 @@
 // the curtain (10-22: the pills, the performance segments, the power row), chip 44 like the pills'.
 // toggle: false (11-01) drops the pill: the four actions at the bottom of the thumb column, half width.
 import QtQuick
+import org.kde.kirigami as Kirigami
 
 Item {
     id: tile
+    readonly property real k: Kirigami.Units.longDuration / 200   // the system's animation speed (see Main.qml)
     property string icon: ""
     property string title
     property string status: ""
@@ -21,18 +23,18 @@ Item {
         anchors.fill: parent
         radius: 18
         color: tile.active ? "#2e6bf6" : Qt.rgba(1, 1, 1, tap.pressed ? 0.20 : 0.12)
-        Behavior on color { ColorAnimation { duration: 150; easing.type: Easing.OutCubic } }
-        scale: tap.pressed ? 0.96 : 1
-        Behavior on scale { NumberAnimation { duration: 160; easing.type: Easing.OutCubic } }
+        Behavior on color { ColorAnimation { duration: 150 * tile.k; easing.type: Easing.OutCubic } }
+        scale: tap.pressed ? 0.97 : 1
+        Press on scale {}
         opacity: tile.busy ? 0.5 : 1
-        Behavior on opacity { NumberAnimation { duration: 150 } }
+        Behavior on opacity { NumberAnimation { duration: 150 * tile.k; easing.type: Easing.OutCubic } }
 
         Rectangle {
             id: chip
             x: 8; anchors.verticalCenter: parent.verticalCenter
             width: 44; height: 44; radius: 22
             color: Qt.rgba(1, 1, 1, tile.active ? 0.22 : 0.14)
-            Behavior on color { ColorAnimation { duration: 150 } }
+            Behavior on color { ColorAnimation { duration: 150 * tile.k; easing.type: Easing.OutCubic } }
             Image { anchors.centerIn: parent; source: tile.icon !== "" ? "icons/" + tile.icon + ".svg" : ""; sourceSize: Qt.size(24, 24) }
         }
         Column {
@@ -48,17 +50,18 @@ Item {
             anchors { right: parent.right; rightMargin: 16; verticalCenter: parent.verticalCenter }
             width: 46; height: 26; radius: 13
             color: tile.active ? Qt.rgba(1, 1, 1, 0.30) : Qt.rgba(1, 1, 1, 0.18)
-            Behavior on color { ColorAnimation { duration: 150 } }
+            Behavior on color { ColorAnimation { duration: 150 * tile.k; easing.type: Easing.OutCubic } }
             Rectangle {
                 width: 20; height: 20; radius: 10; y: 3
                 x: tile.active ? parent.width - width - 3 : 3
-                Behavior on x { NumberAnimation { duration: 180; easing.type: Easing.OutCubic } }
+                Behavior on x { NumberAnimation { duration: 180 * tile.k; easing.type: Easing.OutCubic } }
                 color: "white"
             }
         }
         TapHandler {
             id: tap
             enabled: !tile.busy
+            longPressThreshold: 0.45
             gesturePolicy: TapHandler.ReleaseWithinBounds
             onTapped: { backend.haptic(); tile.tapped() }
             onLongPressed: { backend.haptic(); tile.longPressed() }

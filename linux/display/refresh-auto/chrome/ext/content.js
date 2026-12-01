@@ -63,7 +63,14 @@
   function stalled(v) { return !v.paused && !v.ended && v.videoWidth > 0 && (v.seeking || v.readyState < 3); }
   function inFullscreen(v) { const f = document.fullscreenElement; return !!f && (f === v || f.contains(v)); }
   function full(v) {
-    return document.visibilityState !== "hidden" && (inFullscreen(v) || rect(v) >= 0.8 * screen.width * screen.height);
+    if (document.visibilityState === "hidden") return false;
+    if (inFullscreen(v)) return true;
+    // getBoundingClientRect() is in CSS pixels (scaled by 1/zoom), while screen.width/height are DIPs.
+    // Compare against the CSS viewport (innerWidth*innerHeight) when the browser window fills the screen.
+    const vpArea = window.innerWidth * window.innerHeight;
+    const winArea = window.outerWidth * window.outerHeight;
+    const scrArea = screen.width * screen.height;
+    return vpArea > 0 && winArea >= 0.8 * scrArea && rect(v) >= 0.8 * vpArea;
   }
   function reported() { return last.startsWith('{"playing":1'); } // the worker has a "playing" report of this frame
 

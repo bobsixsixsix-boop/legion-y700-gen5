@@ -1,7 +1,7 @@
 #!/bin/bash
 # 把桌面图标和常用应用的图标收集到 /tmp/dock-icons/，给 PC 上画效果图用（只读，不改平板）。
 # 用法（root）：bash collect-icons.sh
-H=/home/user
+H=$(getent passwd 1000 | cut -d: -f6)
 OUT=/tmp/dock-icons
 rm -rf $OUT; mkdir -p $OUT
 

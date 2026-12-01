@@ -1,0 +1,89 @@
+From af56bf3d400880d0fe944785b3f26b44b93aa6e4 Mon Sep 17 00:00:00 2001
+From: Yongxing Mou <yongxing.mou@oss.qualcomm.com>
+Date: Mon, 03 Aug 2026 16:43:08 +0800
+Subject: [PATCH] drm/bridge: aux-hpd-bridge: defer HPD status replay to a work item
+
+Incremental update from tb323fu-linux kernel-t69 (new 0155 replacing old
+synchronous 0155): defer the cached HPD status replay in .hpd_enable to
+a work_struct so resume is not stalled by an unplugged USB-C DP monitor,
+and cancel the work on .hpd_disable and device unbind.
+
+Signed-off-by: Yongxing Mou <yongxing.mou@oss.qualcomm.com>
+Signed-off-by: Joonhoe Kim <26rote@gmail.com>
+---
+--- a/drivers/gpu/drm/bridge/aux-hpd-bridge.c
++++ b/drivers/gpu/drm/bridge/aux-hpd-bridge.c
+@@ -5,6 +5,7 @@
+  * Author: Dmitry Baryshkov <dmitry.baryshkov@linaro.org>
+  */
+ #include <linux/auxiliary_bus.h>
++#include <linux/workqueue.h>
+ #include <linux/export.h>
+ #include <linux/module.h>
+ #include <linux/of.h>
+@@ -21,6 +22,7 @@
+ 	/* serializes storing or replaying the status with its notification */
+ 	struct mutex lock;
+ 	enum drm_connector_status status;
++	struct work_struct hpd_work;
+ };
+ 
+ static void drm_aux_hpd_bridge_release(struct device *dev)
+@@ -170,14 +172,35 @@
+ 	return flags & DRM_BRIDGE_ATTACH_NO_CONNECTOR ? 0 : -EINVAL;
+ }
+ 
+-static void drm_aux_hpd_bridge_hpd_enable(struct drm_bridge *bridge)
++static void drm_aux_hpd_bridge_hpd_work(struct work_struct *work)
+ {
+ 	struct drm_aux_hpd_bridge_data *data =
+-		container_of(bridge, struct drm_aux_hpd_bridge_data, bridge);
++		container_of(work, struct drm_aux_hpd_bridge_data, hpd_work);
+ 
+ 	guard(mutex)(&data->lock);
+ 	if (data->status != connector_status_unknown)
+-		drm_bridge_hpd_notify(bridge, data->status);
++		drm_bridge_hpd_notify(&data->bridge, data->status);
++}
++
++static void drm_aux_hpd_bridge_hpd_enable(struct drm_bridge *bridge)
++{
++	struct drm_aux_hpd_bridge_data *data =
++		container_of(bridge, struct drm_aux_hpd_bridge_data, bridge);
++
++	schedule_work(&data->hpd_work);
++}
++
++static void drm_aux_hpd_bridge_hpd_disable(struct drm_bridge *bridge)
++{
++	struct drm_aux_hpd_bridge_data *data =
++		container_of(bridge, struct drm_aux_hpd_bridge_data, bridge);
++
++	cancel_work_sync(&data->hpd_work);
++}
++
++static void drm_aux_hpd_bridge_cancel_work(void *work)
++{
++	cancel_work_sync(work);
+ }
+ 
+ static const struct drm_bridge_funcs drm_aux_hpd_bridge_funcs = {
+@@ -186,6 +209,7 @@
+ 	.atomic_duplicate_state = drm_atomic_helper_bridge_duplicate_state,
+ 	.attach	= drm_aux_hpd_bridge_attach,
+ 	.hpd_enable = drm_aux_hpd_bridge_hpd_enable,
++	.hpd_disable = drm_aux_hpd_bridge_hpd_disable,
+ };
+ 
+ static int drm_aux_hpd_bridge_probe(struct auxiliary_device *auxdev,
+@@ -205,6 +229,10 @@
+ 	ret = devm_mutex_init(data->dev, &data->lock);
+ 	if (ret)
+ 		return ret;
++	INIT_WORK(&data->hpd_work, drm_aux_hpd_bridge_hpd_work);
++	ret = devm_add_action(data->dev, drm_aux_hpd_bridge_cancel_work, &data->hpd_work);
++	if (ret)
++		return ret;
+ 	data->bridge.of_node = dev_get_platdata(data->dev);
+ 	data->bridge.ops = DRM_BRIDGE_OP_HPD;
+ 	data->bridge.type = id->driver_data;

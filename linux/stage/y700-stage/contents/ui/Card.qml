@@ -144,7 +144,8 @@ Item {
 
     TapHandler {
         id: tap
-        longPressThreshold: 0.5
+        longPressThreshold: 0.45
+        gesturePolicy: TapHandler.ReleaseWithinBounds
         onTapped: card.stage.tapCard(card.gid, card.mapToItem(null, 0, 0))
         onLongPressed: card.stage.openMenu(card.gid, card.mapToItem(null, 0, 0))
     }

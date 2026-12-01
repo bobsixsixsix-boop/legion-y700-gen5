@@ -16,6 +16,7 @@ use std::os::raw::{c_char, c_int};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 extern "C" {
     fn signal(sig: c_int, handler: usize) -> usize;
@@ -25,10 +26,13 @@ extern "C" {
 
 const SIGTERM: c_int = 15;
 static mut STATE_PATH: [u8; 512] = [0; 512]; // NUL-terminated, for the signal handler (unlink is async-signal-safe)
+static OWNS_FILE: AtomicBool = AtomicBool::new(false);
 
 extern "C" fn on_term(_: c_int) {
     unsafe {
-        unlink(std::ptr::addr_of!(STATE_PATH) as *const c_char);
+        if OWNS_FILE.load(Ordering::Acquire) {
+            unlink(std::ptr::addr_of!(STATE_PATH) as *const c_char);
+        }
         _exit(0);
     }
 }
@@ -111,7 +115,7 @@ fn main() {
     let dir = run.join("y700-video");
     let _ = fs::DirBuilder::new().recursive(true).mode(0o700).create(&dir);
     let path = dir.join(format!("chrome-{pid}"));
-    let tmp = dir.join(format!("chrome-{pid}.tmp"));
+    let tmp = dir.join(format!("chrome-{pid}-{}.tmp", std::process::id()));
     if let Ok(c) = CString::new(path.as_os_str().as_bytes()) {
         let b = c.as_bytes_with_nul();
         if b.len() <= 512 {
@@ -123,6 +127,7 @@ fn main() {
     }
     let mut stdin = io::stdin().lock();
     let mut last = String::new();
+    let mut written_ino: Option<u64> = None;
     loop {
         let mut len = [0u8; 4];
         if stdin.read_exact(&mut len).is_err() {
@@ -136,12 +141,29 @@ fn main() {
         if stdin.read_exact(&mut buf).is_err() {
             break;
         }
-        let s = state(pid, &String::from_utf8_lossy(&buf));
+        let raw = String::from_utf8_lossy(&buf);
+        // Explicit playing=0 message (stale-file cleanup or stop): remove our/stale file and exit cleanly.
+        if field(&raw, "playing") == 0.0 {
+            OWNS_FILE.store(false, Ordering::Release);
+            let _ = fs::remove_file(&path);
+            let _ = fs::remove_file(&tmp);
+            return;
+        }
+        let s = state(pid, &raw);
         if s != last && fs::write(&tmp, &s).and_then(|_| fs::rename(&tmp, &path)).is_ok() {
+            written_ino = fs::metadata(&path).ok().map(|m| m.ino());
+            OWNS_FILE.store(written_ino.is_some(), Ordering::Release);
             last = s;
         }
     }
-    let _ = fs::remove_file(&path);
+    OWNS_FILE.store(false, Ordering::Release);
+    let _ = fs::remove_file(&tmp);
+    // Only remove `path` if it is still the exact inode this host wrote (do not delete a newer host's file).
+    if let Some(ino) = written_ino {
+        if fs::metadata(&path).is_ok_and(|m| m.ino() == ino) {
+            let _ = fs::remove_file(&path);
+        }
+    }
 }
 
 #[cfg(test)]

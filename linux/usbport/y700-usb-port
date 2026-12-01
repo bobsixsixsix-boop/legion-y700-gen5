@@ -34,7 +34,13 @@ state=/run/y700-usb-port.state
 
 # does the bottom port's partner talk USB? (0 = yes / can't tell)
 bottom_has_data() {
-	grep -q '\[DCP\]' $usb/usb_type 2>/dev/null && return 1
+	# qcom-battmgr-usb is shared across both USB-C ports, so only treat [DCP] as applying to
+	# port0 when port0 is actually sinking power (not a host/source with a BC1.2 charger on port1).
+	case "$(cat /sys/class/typec/port0/power_role 2>/dev/null)" in
+	*"[sink]"*)
+		grep -q '\[DCP\]' $usb/usb_type 2>/dev/null && return 1
+		;;
+	esac
 	[ -w $ucsi/command ] || return 0
 	# a PD partner's flags settle with the contract: give it up to 3 s
 	i=0
@@ -84,8 +90,17 @@ route() {
 	fi
 	if [ $side = no ]; then
 		gpioset -c "$chip" -t0 30=0
-		# port0 empty too: back to the default role, ready for a PC
-		[ $p0 = yes ] || set_role device
+		# Restore dwc3 role when switching back to the bottom port: if port0 is empty, go back to
+		# device; if port0 stayed attached (e.g. a PD charger while a side gamepad was unplugged),
+		# UCSI won't fire a new role event, so restore from port0/data_role to avoid sticking in host.
+		if [ $p0 = yes ]; then
+			case "$(cat /sys/class/typec/port0/data_role 2>/dev/null)" in
+			*"[host]"*) set_role host ;;
+			*) set_role device ;;
+			esac
+		else
+			set_role device
+		fi
 		msg="bottom port (gpio30 low)"
 	else
 		gpioset -c "$chip" -t0 30=1
@@ -105,15 +120,25 @@ route() {
 	fi
 }
 
+# Coalesce rapid udev bursts instead of queuing N sleeping workers that time out on flock -w 15:
+# if another instance holds the lock, mark dirty and exit; the holder re-runs route() until clean.
+dirty=/run/y700-usb-port.dirty
+: > "$dirty"
 (
-	flock -w 15 9 || exit 0
-	route
+	if ! flock -n 9; then
+		exit 0
+	fi
+	while [ -e "$dirty" ]; do
+		rm -f "$dirty"
+		route
+	done
 ) 9> /run/y700-usb-port.lock
 
 [ "$1" = boot ] || exit 0
 udc=/sys/class/udc/a600000.usb/state
-# nothing to recover without a USB host on the cable: don't poll at all
+# nothing to recover without a USB data host on the bottom cable (PD chargers also read [SDP])
 grep -q '\[\(SDP\|CDP\)\]' $usb/usb_type 2>/dev/null || exit 0
+bottom_has_data || exit 0
 for i in $(seq 1 15); do
 	[ "$(cat $udc 2>/dev/null)" = "not attached" ] || exit 0
 	sleep 1
@@ -121,14 +146,20 @@ done
 # still not attached: only act when a USB host is actually there, and only
 # while the controller is on the bottom port (PD chargers also read [SDP])
 grep -q '\[\(SDP\|CDP\)\]' $usb/usb_type 2>/dev/null || exit 0
+bottom_has_data || exit 0
 [ "$(cat $usb/online 2>/dev/null)" = 1 ] || exit 0
 case "$(cat $state 2>/dev/null)" in side*) exit 0 ;; esac
-logger -t tb323fu-usb-port "gadget not attached with a host present: role=$(cat $role)" \
-	"port0 data=$(cat /sys/class/typec/port0/data_role) power=$(cat /sys/class/typec/port0/power_role)" \
-	"partner=$([ -e /sys/class/typec/port0-partner ] && echo yes || echo no)" \
-	"usb_type=$(cat $usb/usb_type) uptime=$(cut -d' ' -f1 /proc/uptime); toggling role"
-echo none > "$role"
-sleep 1
-echo device > "$role"
-sleep 3
-logger -t tb323fu-usb-port "after toggle: udc $(cat $udc)"
+(
+	flock -w 15 9 || exit 0
+	[ "$(cat $udc 2>/dev/null)" = "not attached" ] || exit 0
+	case "$(cat $state 2>/dev/null)" in side*) exit 0 ;; esac
+	logger -t tb323fu-usb-port "gadget not attached with a host present: role=$(cat $role)" \
+		"port0 data=$(cat /sys/class/typec/port0/data_role) power=$(cat /sys/class/typec/port0/power_role)" \
+		"partner=$([ -e /sys/class/typec/port0-partner ] && echo yes || echo no)" \
+		"usb_type=$(cat $usb/usb_type) uptime=$(cut -d' ' -f1 /proc/uptime); toggling role"
+	echo none > "$role"
+	sleep 1
+	echo device > "$role"
+	sleep 3
+	logger -t tb323fu-usb-port "after toggle: udc $(cat $udc)"
+) 9> /run/y700-usb-port.lock

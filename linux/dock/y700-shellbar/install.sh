@@ -14,8 +14,10 @@
 # from plasmashell's applet (banners come from it from then on; README「Dock 与状态栏」第 2 阶段).
 #   --no-start   install only (the service is not enabled, started or restarted)
 set -e
-SRC=$(cd "$(dirname "$0")" && pwd); U=user; H=/home/$U
+SRC=$(cd "$(dirname "$0")" && pwd); U=$(getent passwd 1000 | cut -d: -f1); H=/home/$U
 dpkg -s qt6-base-private-dev >/dev/null 2>&1 || { echo "INSTALL_FAIL: apt install qt6-base-private-dev (the blur code needs Qt's qpa headers)"; exit 1; }
+# the grid's menu blurs the grid under it (QtQuick.Effects' MultiEffect); without the module the grid does not load
+dpkg -s qml6-module-qtquick-effects >/dev/null 2>&1 || { echo "INSTALL_FAIL: apt install qml6-module-qtquick-effects (qml/AppGrid.qml)"; exit 1; }
 cmake -S "$SRC" -B "$SRC/build" -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr/local >/dev/null
 cmake --build "$SRC/build" -j8
 cmake --install "$SRC/build" >/dev/null
@@ -39,4 +41,15 @@ $RUN systemctl --user daemon-reload
 $RUN systemctl --user disable --now y700-cc-pull.service >/dev/null 2>&1 || true
 $RUN systemctl --user enable y700-shellbar.service >/dev/null 2>&1
 $RUN systemctl --user restart y700-shellbar.service 2>/dev/null || $RUN systemctl --user start y700-shellbar.service
+# Both we and plasmashell register org.freedesktop.Notifications as "master" (take it, never give it back): while we
+# restart, plasmashell grabs it and keeps it, and every banner is plasmashell's from then on (2026-11-12). At login we
+# start first. Same order here: plasmashell stopped while we take the name, then started again (the desktop blinks).
+sleep 3
+if [ "$($RUN busctl --user status org.freedesktop.Notifications 2>/dev/null | sed -n 's/^Comm=//p')" != y700-shellbar ]; then
+	$RUN systemctl --user stop plasma-plasmashell.service
+	$RUN systemctl --user restart y700-shellbar.service
+	sleep 3
+	$RUN systemctl --user start plasma-plasmashell.service
+fi
+echo "notifications: $($RUN busctl --user status org.freedesktop.Notifications 2>/dev/null | sed -n 's/^Comm=//p')"
 echo INSTALL_OK

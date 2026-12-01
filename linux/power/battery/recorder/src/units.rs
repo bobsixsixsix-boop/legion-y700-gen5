@@ -9,7 +9,8 @@
 //! nothing below a .service/.scope is tracked: a process in a nested cgroup counts for the outermost unit above it.
 //!
 //! Keys (the "p" of a U line): "/" root, "/system.slice", "/user.slice", "/init.scope" (raw top-level paths);
-//! "s/<path below system.slice>", "u/<path below user@<uid>.service>", "l/session-N.scope". KWin
+//! "s/<path below system.slice>", "u/<path below user@<uid>.service>", "l/session-N.scope", "r/root" (user-0.slice,
+//! root SSH / compile / maintenance sessions when uid != 0). KWin
 //! (u/session.slice/plasma-kwin_wayland.service) gets id 2 the first time it is seen, everything else 3, 4, ... in
 //! order of discovery. A unit is (key, inode of its cgroup directory = the cgroup id): the same name made again (an
 //! app restarted, a service restarted) has a new inode and gets a new id, so a delta never spans two instances.
@@ -26,6 +27,7 @@ use crate::fds;
 pub const ROOT_ID: u32 = 1;
 pub const KWIN_ID: u32 = 2;
 pub const KWIN_KEY: &str = "u/session.slice/plasma-kwin_wayland.service";
+pub const ROOT_USER_KEY: &str = "r/root";
 pub const USER_SLICES: [&str; 3] = ["app.slice", "session.slice", "background.slice"];
 const TOP: [&str; 3] = ["system.slice", "user.slice", "init.scope"];
 const MAX_DEPTH: usize = 6; // slices in slices; systemd nests two or three deep
@@ -62,6 +64,9 @@ pub fn cgroup_key(path: &str, uid: u32) -> String {
         Some("user.slice") => {
             let us = format!("user-{uid}.slice");
             let mgr = format!("user@{uid}.service");
+            if c.get(1).copied() == Some("user-0.slice") && uid != 0 {
+                return ROOT_USER_KEY.to_string(); // root SSH / compile / maintenance sessions
+            }
             if c.get(1).copied() != Some(us.as_str()) {
                 return "/user.slice".to_string(); // another user's sessions: only in the slice total
             }
@@ -95,7 +100,7 @@ pub fn fallbacks(key: &str) -> Vec<String> {
             }
         }
         v.push("/user.slice".to_string());
-    } else if key.starts_with("l/") {
+    } else if key.starts_with("l/") || key.starts_with("r/") {
         v.push("/user.slice".to_string());
     } else if key.starts_with("s/") {
         v.push("/system.slice".to_string());
@@ -180,6 +185,14 @@ impl Units {
             }
         }
         walk(&self.root.join("system.slice"), "s/", 0, &mut out);
+        if self.uid != 0 {
+            let root_us = self.root.join("user.slice").join("user-0.slice");
+            if let Ok(m) = fs::metadata(&root_us) {
+                if m.is_dir() {
+                    out.push(Found { key: ROOT_USER_KEY.to_string(), ino: m.ino(), dir: root_us });
+                }
+            }
+        }
         let us = self.root.join("user.slice").join(format!("user-{}.slice", self.uid));
         if let Ok(rd) = fs::read_dir(&us) {
             for e in rd.flatten() {
@@ -364,7 +377,9 @@ mod tests {
         assert_eq!(k("/system.slice/system-getty.slice/getty@tty1.service"), "s/system-getty.slice/getty@tty1.service");
         assert_eq!(k("/system.slice/system-getty.slice"), "/system.slice");
         assert_eq!(k("/user.slice/user-1000.slice/session-3.scope"), "l/session-3.scope");
-        assert_eq!(k("/user.slice/user-0.slice/session-9.scope"), "/user.slice");
+        assert_eq!(k("/user.slice/user-0.slice/session-9.scope"), ROOT_USER_KEY);
+        assert_eq!(k("/user.slice/user-0.slice"), ROOT_USER_KEY);
+        assert_eq!(k("/user.slice/user-1001.slice/session-9.scope"), "/user.slice");
         assert_eq!(k("/user.slice/user-1000.slice"), "/user.slice");
         assert_eq!(k(&format!("{UU}/session.slice/plasma-kwin_wayland.service")), KWIN_KEY);
         assert_eq!(k(&format!("{UU}/init.scope")), "u/init.scope");
@@ -393,6 +408,7 @@ mod tests {
         assert_eq!(fallbacks("u/init.scope"), vec!["/user.slice", "/"]);
         assert_eq!(fallbacks("u/app.slice"), vec!["/user.slice", "/"]);
         assert_eq!(fallbacks("l/session-3.scope"), vec!["/user.slice", "/"]);
+        assert_eq!(fallbacks(ROOT_USER_KEY), vec!["/user.slice", "/"]);
         assert_eq!(fallbacks("s/foo.service"), vec!["/system.slice", "/"]);
         assert_eq!(fallbacks("/"), Vec::<String>::new());
     }
@@ -471,6 +487,7 @@ mod tests {
         assert_eq!(u.resolve(&format!("{UU}/app.slice/new-app.scope")), app);
         assert_eq!(u.resolve("/system.slice/new.service"), u.id_of("/system.slice"));
         assert_eq!(u.resolve("/user.slice/user-1000.slice/session-4.scope"), u.id_of("/user.slice"));
+        assert_eq!(u.resolve("/user.slice/user-0.slice/session-9.scope"), u.id_of("/user.slice"));
         assert_eq!(u.resolve("/"), Some(ROOT_ID));
     }
 }

@@ -29,6 +29,7 @@ times out is INFO, one that exits with no output is WARN).
 Every one of these runs under guard(): a broken check prints one WARN line instead of killing the run.
 """
 import glob, hashlib, json, os, re, struct, subprocess, sys, time
+import urllib.parse
 
 STATE = "/var/lib/y700/checklist-state.json"
 FLIGHTREC = "/var/log/y700-flightrec"                       # y700-flightrec (Rust): flightrec-<boot8>.log, pstore/<boot8>/
@@ -81,15 +82,51 @@ CRASH_SIGNS = (
 # of one of them from before its own day is "from before zink". The name is what Mesa matches: the basename of argv[0].
 # Must name exactly the programs linux/gpu/drirc zinks (the selftest compares them); to roll one back, take it out of
 # both and install both (README『Chrome 让 GPU 卡死』), or the drirc line WARNs every day.
-DRIRC_ZINK = {"chrome": "2026-10-14", "ChatGPT": "2026-10-23", "steamwebhelper": "2026-10-23"}
+DRIRC_ZINK = {"chrome": "2026-10-14", "ChatGPT": "2026-10-23", "steamwebhelper": "2026-10-23", "claude-desktop": "2026-11-29", "antigravity": "2026-12-01"}
 # GPU hangs in the kernel log: msm's recover_worker prints "hangcheck recover!" and then "offending task: <comm> (<cmdline>)"
 # (or "offending task: unknown"); "hangcheck detected gpu lockup" is the older hangcheck timer's line
 GPU_HANG_GREP = "hangcheck (recover|detected gpu lockup)|offending task:"
 GPU_HANG_CAP = 400                                  # newest matching kernel lines read (2 per hang): bounds a hang storm
 DESKTOP_PROGS = ("kwin_wayland", "Xwayland", "plasmashell")   # the desktop itself: not something to move to zink one by one
+# LIVI's video process and its log: 10.5.0 renamed gst-host to output (6ac88bab); the old names stay for a rollback
+OUTPUT_PROCS = ("livi-output", "livi-gst-host")
+OUTPUT_LOGS = ("/home/user/.config/LIVI/log/output.log", "/home/user/.config/LIVI/log/gst-host.log")
 USER_ENV = ["sudo", "-u", "user", "env", "XDG_RUNTIME_DIR=/run/user/1000",
             "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus"]
+# the screen's turn: the effect's name, which is its plugin file's. The number is counted on when a fix has to
+# go into the running KWin (linux/display/kwin-rotate/CMakeLists.txt); the earlier names stay mapped in that KWin
+# until the next login, unloaded
+# the screen's turn: two KWin effects, whichever kwinrc enables (their installers switch the other one off). 11-13:
+# y700_rotate2 (linux/display/kwin-rotate), then on the owner's word (「他的转屏做的非常漂亮」) the friend's
+# y700_screentransform (linux/display/screentransform, from Y700-linux until 11-24), which loads a rebuild
+# into a running KWin under a temporary name, y700_st_<time>.
+ROTATE_FX = (   # id, the KWin version it was built for, how to rebuild by hand, journal tag
+    ("y700_screentransform", "/usr/local/share/y700-screentransform/kwin-version",
+     "sh /usr/local/src/y700-screentransform/install.sh", "y700-screentransform"),
+    ("y700_rotate2", "/usr/local/share/y700-rotate/kwin-version",
+     "sh /usr/local/src/y700-rotate/install-rotate.sh", "y700-rotate"),
+)
+ROTATE_LIB = re.compile(r"/y700_(rotate\d*|screentransform|st_\d+)\.so$")
 GOOD_KERNEL_TAG = re.compile(r"-tb323fu-t\d+-y\d+$")    # our builds: ...-tb323fu-t49-y7
+# the screen's colour profiles (README「屏幕配色」, 11-18): sha256[:16] of what linux/display/color/mkicc.py builds for
+# each trial scheme (the selftest rebuilds them and compares), and the one the owner picked on the real device
+COLOR_DIR = "/home/user/.local/share/icc"
+COLOR_ICC = {"23ae5eca1923ffa2": "A 自然", "4f1f4db1ac0172e7": "B 冷白", "ea8577968494a94d": "C 鲜艳",
+             "137afd774f66509e": "D 深邃"}
+COLOR_FINAL = "137afd774f66509e"                     # D 深邃: --white d65 --gamma 2.0, gen5-deep.icc
+KWIN_OUTPUTS = "/home/user/.config/kwinoutputconfig.json"
+DESK_APPLETS = "/home/user/.config/plasma-org.kde.plasma.desktop-appletsrc"
+DESK_DIR = "/home/user/Desktop"
+DESK_ROWS = {"1600x1002": ("横屏", 7), "1002x1600": ("竖屏", 12)}   # rows of desktop icons the screen holds: check_desk_icons
+# the desktop mode (linux/desktopmode, 11-24): a real mouse = the KDE desktop. The switcher writes the mode it last
+# applied to DM_MODE; in "desktop" the shellbar, the edge gestures and the task cards are off on purpose
+DM_BIN = "/usr/local/bin/y700-desktopmode"
+DM_MODE = "/run/user/1000/y700-desktopmode/mode"
+DM_STAGE_OFF = "/home/user/.config/y700-desktopmode/stage-off"
+
+
+def desktop_mode():
+    return os.path.exists(DM_BIN) and (slurp(DM_MODE) or "").strip() == "desktop"
 # the initramfs's e2fsck of the roots (kernel y17, linux/kernel-y17/NOTES.md, 2026-11-01): y17's init says on kmsg
 # "baldur:  fsck NAME (DEV): exit N (WHAT), T s" after each run (journalctl strips "baldur:", the syslog identifier, so
 # the message reads " fsck ..."), or "... no e2fsck in this image, not checked". One journalctl -g per boot reads those,
@@ -99,6 +136,26 @@ FSCK_GREP = (r"^Linux version \S+|fsck \S+ \(/dev/\S+\): (exit |no e2fsck)|EXT4-
 # hci_qca's lines for each setup of the Bluetooth chip (check_bt_firmware); uppercase in it = journalctl -g matches case
 # sensitively
 BT_GREP = r"hci[0-9]+: (setting up |QCA (Failed to|FW build version: |setup on UART is completed))"
+# the kernel's own alarm lines (check_kernel_splats, 11-13): one per WARN_ON / BUG / oops / RCU stall / hung task. 7.x prints
+# "WARNING: <file>:<line> at <func>+0x.../0x..., CPU#n: comm/pid", older kernels "WARNING: CPU: n PID: n at <file>:<line>
+# <func>+0x..."; "watchdog: BUG: soft lockup" has its BUG mid-line, a driver's "DEBUG: " is not one
+KSPLAT_GREP = (r"^WARNING: |(^|[^A-Za-z])BUG: |^Internal error: |^Unable to handle kernel |detected stalls? on CPU"
+               r"|self-detected stall on CPU|blocked for more than [0-9]+ seconds")
+# KWin's blur giving up on a frame (check_kwin_blur_fail, 11-13): a region with only a sliver inside its window
+KWIN_BLURFAIL = "kwin_effect_blur: Failed to create an offscreen framebuffer"
+# the DPU's frame done watchdog firing (check_frame_done, 11-21): on y23 a false alarm on slow refresh frames, which
+# y24's 1063 removes (linux/kernel-y24/NOTES.md); the line reads "[dpu error]enc<N> frame done timeout". From y25 on
+# also the commit-done wait's "vblank timeout" line, which upstream's 0216 removes (linux/kernel-y25/NOTES.md); a regex
+# for journalctl -g, the two are told apart by substring afterwards
+FDT_LINE, VBT_LINE = "frame done timeout", "vblank timeout"
+FDT_GREP = f"{FDT_LINE}|{VBT_LINE}"
+# 0216 did not end the "vblank timeout" lines, it cut them from tens a boot (y21 26-62, y20 up to 220) to about one
+# pair a day: two 100 ms waits in a row, 4 pairs from 11-21 20:35 to 11-24 17:50, none with a frame done line (README
+# 「内核 y25」, counted 11-24). So on y25+ they are only a WARN past this many per day of uptime (a started day counts)
+VBT_DAY_LINES = 4
+# refresh-auto's KWin script (check_video_hint): since 11-21 it also reports the topmost covering app window
+# (coveringWindow), skipping KWin's own internal windows (skipTaskbar); before that wiliwili not active stayed uncapped
+RA_KWIN_SCRIPT = "/home/user/.local/share/kwin/scripts/y700-refresh-auto/contents/code/main.js"
 FSCK_RESULT = re.compile(r"fsck (\S+) \((/dev/\S+)\): exit (\d+) \(([^)]*)\), (\d+) s$")
 FSCK_FIRST_Y = 17                                     # the first kernel whose initramfs runs it
 PANEL_MM_FIRST_Y = 18                                 # the first kernel reporting the panel's real 118 x 190 mm (upstream 0144)
@@ -107,18 +164,23 @@ PANEL_MM_FIRST_Y = 18                                 # the first kernel reporti
 PACKAGES = {
     "kwin-wayland": "KWin 升级：键盘门卫特效由 apt 钩子自动重编（journalctl -t y700-oskgate 看结果，下次登录生效）；"
                     "台前调度的圆角特效同样由 apt 钩子自动重编（journalctl -t y700-stagecorners）；"
+                    "转屏特效也是（journalctl -t y700-rotate；装了的话）；"
+                    "双指长按右键也是（journalctl -t y700-longpress；装了的话）；"
                     "控制中心用的 registerTouchScreenEdge / LayerShellQt 接口看一眼；SGSR 特效（已停用）要用时需重编；"
                     "底边上滑手势跑一次 linux/gesture/tests/taskswitcher-test.sh（装了多任务卡片时；否则 home-test.sh；会动屏幕，先确认没人在用）",
     "plasma-mobile": "Plasma Mobile 升级（多任务卡片的上游）：重跑 linux/gesture/taskswitcher/install.sh（补丁对不上会停下，"
                      "旧版留着），重新登录后跑 linux/gesture/tests/taskswitcher-test.sh（会动屏幕，先确认没人在用）",
-    "plasma-workspace": "Plasma 升级：控制中心、键盘（LayerShellQt 层壳）、桌面图标位置看一眼",
+    "plasma-workspace": "Plasma 升级：控制中心、键盘（LayerShellQt 层壳）、桌面图标位置看一眼；"
+                        "剪贴板管家 y700-klipper 调的是 libklipper6（同一源码包）的内部接口，体检「剪贴板」报没起就重跑 "
+                        "sh /usr/local/src/y700-klipper/install.sh（先跑测试床，过了才装）",
     "libkf6screen8": "libkscreen 升级：y700-autorotate 要用新版本的头文件重编（README『控制中心』）",
     "libqt6core6t64": "Qt 升级：y700-osk、控制中心、自动旋转可能要重编（看它们能否启动）",
     "fcitx5": "fcitx5 升级：重跑 linux/osk/install.sh 重编 y700osk 插件（上屏/候选靠它）",
     "google-chrome-stable": "Chrome 升级：zink 由 /etc/drirc 保证不用管；大版本时确认视频硬解还在（linux/gpu/cdp_media.py），"
                             "并跑一次硬解自测 systemd-run --unit=y700-vp9chrome --collect bash /root/chrome-vp9-check.sh"
                             "（约 4 min，测量期间别跑，要 0 failed；README『（周期性）Chrome 硬解自测』）；"
-                            "看 WaylandExternalBeginFrameSource 是否已默认开启或改名（README『Chromium 新帧源开关』）",
+                            "看 WaylandExternalBeginFrameSource 是否已默认开启或改名（README『Chromium 新帧源开关』）；"
+                            "官方启动脚本 dpkg-divert 到了 google-chrome.distrib，升级落在那边，体检「Chrome 启动脚本」OK 就不用管",
     "claude-desktop": "Claude 桌面版升级：Electron 大版本变了就熄屏复测合成线程（linux/power/cx-collapse/runs/day-20261018/bfsclaude.sh），"
                       "并确认还是从 /usr/lib/claude-desktop/claude-desktop 启动（/usr/local/bin/claude-desktop 包装指着它）",
     "chatgpt": "ChatGPT 桌面版升级：点一下它的输入框看屏幕键盘还弹不弹（Electron 大版本变了尤其要看）；"
@@ -254,7 +316,7 @@ def current():
     mesa = os.path.realpath("/var/lib/tb323fu/mesa/current") if os.path.exists("/var/lib/tb323fu/mesa/current") else None
     cur["tb323fu_mesa"] = os.path.basename(mesa) if mesa else None
     cur["fex"] = file_hash("/home/user/.local/share/Steam/steamapps/common/FEX-Emu/VERSIONS.txt")
-    cur["livi"] = os.path.basename(os.path.realpath("/opt/livi")) if os.path.exists("/opt/livi") else None   # -> livi-10.3.0
+    cur["livi"] = os.path.basename(os.path.realpath("/opt/livi")) if os.path.exists("/opt/livi") else None   # -> livi-10.5.0
     boots = list_boots()
     ended = [b for b in boots if b["boot_id"][:8] != cur["boot8"]] if cur["boot8"] else boots[:-1]
     cur["prev_boot"] = ended[-1]["boot_id"] if ended else None
@@ -520,13 +582,22 @@ def new_panic_records(old, cur):
 
 
 def zink_programs(drirc):
-    """Executable names an /etc/drirc text sends to zink: <application executable="..."> blocks with dri_driver zink."""
+    """Executable names an /etc/drirc text sends to zink: <application executable="..."> blocks with dri_driver zink.
+    Parsed with ElementTree (same XML 1.0 strictness as Mesa's expat parser: e.g. `--` inside an XML comment makes
+    Mesa reject the entire /etc/drirc silently, so return [] on ParseError and let the checklist WARN loudly)."""
+    if not drirc.strip():
+        return []
+    import xml.etree.ElementTree as ET
+    try:
+        root = ET.fromstring(drirc)
+    except ET.ParseError:
+        return []
     names = []
-    for blk in drirc.split("<application")[1:]:
-        blk = blk.split("</application>")[0]
-        m = re.search(r'executable="([^"]+)"', blk)
-        if m and 'value="zink"' in blk:
-            names.append(m.group(1))
+    for app in root.iter("application"):
+        exe = app.attrib.get("executable")
+        if exe and any(o.attrib.get("name") == "dri_driver" and o.attrib.get("value") == "zink"
+                       for o in app.findall("option")):
+            names.append(exe)
     return names
 
 
@@ -710,7 +781,8 @@ def main():
                            "y700-carplay、test-guard.sh 的 CORE/HELPER、dryrun-wireless.sh 的 CORE、dev.f-io.livi.desktop 的 Icon），"
                            "把仓库的 linux/carplay/livi/ 整个同步到平板，再重跑 install-livi.sh（会重写 sudoers）和 "
                            "dryrun-wireless.sh（dryrun.sh 自 10.0.0 起会让 bluetoothd 重启两次）；"
-                           "确认 LIVI_GST_SINK、LIVI_GST_PRELOAD 两个口子还在（gst-host 的管线字符串和 LD_PRELOAD），"
+                           "确认 LIVI_GST_SINK、LIVI_GST_PRELOAD 两个口子还在（视频进程 livi-output 的管线字符串和 LD_PRELOAD；"
+                           "进程或日志再改名的话，启动器的 keep_awake 和这里的 OUTPUT_PROCS/OUTPUT_LOGS 跟着改），"
                            "v4l2 解码器是否已经收 1:3:7:1（收了就不用色彩修正库）；热点单元的 drop-in 还挂得上（linux/carplay/README.md）")
     elif bad:
         say("WARN", f"基线 {STATE} 坏了（{bad}），这次只能当第一次运行，--save 时重建：和上次比的 CHANGED 都没了，"
@@ -775,16 +847,30 @@ def main():
         pid = session_kwin()
         if not pid:
             return
-        gone = set()
+        gone, live = set(), set()
         for line in (read(f"/proc/{pid}/maps", "") or "").splitlines():
             f = line.split(None, 5)
-            if len(f) == 6 and f[5].endswith(" (deleted)") and f[5].startswith("/usr/") and ".so" in f[5]:
-                gone.add(f[5][:-len(" (deleted)")])
+            if len(f) == 6 and f[5].startswith("/usr/") and ".so" in f[5]:
+                if f[5].endswith(" (deleted)"):
+                    gone.add(f[5][:-len(" (deleted)")])
+                else:
+                    live.add(f[5])
+        # earlier builds of the screen's turn, unloaded when the next one went in under another name (ROTATE_FX): still
+        # mapped, used by nobody. They are left out while a build of it is live: a file that is there, or one of the
+        # temporary y700_st_<time> copies (unlinked as soon as KWin has loaded them). shortcut: the loaded build replaced
+        # under its own name, beside such a live one, is not told either. Only the apt hooks' rebuilds do that, and only
+        # after kwin-wayland itself was upgraded: KWin's own libraries are then told; upgrade when that stops holding.
+        rot = {p for p in gone if ROTATE_LIB.search(p)}
+        if any(ROTATE_LIB.search(p) for p in live) or any("/y700_st_" in p for p in rot):
+            gone -= rot
         gate = {p for p in gone if p.endswith("/y700_oskgate.so")}
+        lp = {p for p in gone if p.endswith("/y700_longpress.so")}
         if gate:
             say("WARN", "键盘门卫特效换了新版，KWin 还在跑换掉之前的那份：重新登录（或重启）之后新版才生效")
-        if gone - gate:
-            names = sorted(p.rsplit("/", 1)[-1] for p in gone - gate)
+        if lp:
+            say("WARN", "双指长按右键换了新版，KWin 还在跑换掉之前的那份：重新登录（或重启）之后新版才生效")
+        if gone - gate - lp:
+            names = sorted(p.rsplit("/", 1)[-1] for p in gone - gate - lp)
             say("WARN", f"KWin 还映射着 {len(names)} 个被升级替换掉的库（{'、'.join(names[:4])}{' 等' if len(names) > 4 else ''}）："
                         "重新登录一次才用上新版")
         if not gone:
@@ -858,7 +944,10 @@ def main():
             say("WARN", f"kwinrc [ScreenEdges] RemainActiveOnFullscreen 是「{remain}」：全屏窗口上底边手势和左右边缘返回键都不灵（linux/gesture/install.sh）")
             return
         if run(["kreadconfig6", "--file", "kwinrc", "--group", "Script-y700-home", "--key", "BottomEdge"], user=True) == "false":
-            check_taskswitcher()
+            if desktop_mode():
+                say("OK", "多任务卡片在桌面模式下按设计关着（连着鼠标，用 KDE 面板切窗口；拔掉鼠标自动回来）")
+            else:
+                check_taskswitcher()
             return
         st = edge_matches_blockers("y700-home")
         if st is None:
@@ -920,7 +1009,7 @@ def main():
             say("WARN", f"划走卡片只关窗口、不退程序：{'、'.join(missing)} 不在（重跑 linux/gesture/taskswitcher/install.sh）")
             return
         bad = run(["sh", "-c", "journalctl --user -b --no-pager -o cat | grep -cE "
-                   "'y700-taskswitcher: app quit: StartUnit failed|y700-appquit@[0-9_]+[.]service: Failed with result'"], user=True)
+                   "'y700-taskswitcher: app quit: StartUnit failed|y700-appquit@(menu-)?[0-9_]+[.]service: Failed with result'"], user=True)
         if bad.isdigit() and int(bad) > 0:
             say("WARN", f"划走卡片退出程序这次开机失败了 {bad} 次（journalctl --user -b | grep -E 'app quit|y700-appquit'）")
     guard("划走退出程序", check_appquit)
@@ -952,6 +1041,18 @@ def main():
             say("WARN", f"G9 息屏服务自动重启了 {r} 次（本次开机或上次手动重启以来），Rust 版崩了才会这样"
                         "（journalctl -b -u y700-gamepad-screen | grep panicked）")
     guard("G9 息屏服务", check_gamepad_screen)
+
+    # ADSP sensor hub tree (tb323fu-platform >= 0.4.10 moved hexagonrpcd_fw_dir to /var/lib/tb323fu/sensors and
+    # added tb323fu-sensors-tree.service, which fails on multi-extent vendor_a partitions; 2026-12-01).
+    def check_sensors_tree():
+        if not os.path.exists("/usr/lib/systemd/system/tb323fu-sensors-tree.service"):
+            return
+        if not os.path.exists("/var/lib/tb323fu/sensors/sensors/sns_reg.conf"):
+            say("WARN", "传感器树 /var/lib/tb323fu/sensors 缺失（自动旋转与自动亮度会失效）："
+                        "ln -sfn /usr/share/qcom/kaanapali/Lenovo/TB323FU /var/lib/tb323fu/sensors && systemctl restart hexagonrpcd iio-sensor-proxy")
+        else:
+            say("OK", "ADSP 传感器树就绪（/var/lib/tb323fu/sensors，自动旋转与自动亮度正常）")
+    guard("ADSP 传感器树", check_sensors_tree)
 
     # the installed /etc/drirc against the repo's list (DRIRC_ZINK = linux/gpu/drirc, the selftest holds them equal): a
     # program rolled back on the tablet only, or added there only, is said every day until the repo says the same
@@ -1009,6 +1110,62 @@ def main():
             say("OK", "Chrome / Claude 带 WaylandExternalBeginFrameSource 启动（熄屏时合成线程不空转）")
     guard("Chromium 新帧源开关", check_bfs)
 
+    # Chrome's touch UI (2026-11-13, linux/display/chrome-touch-ui.py): every Exec line that starts Chrome in the owner's
+    # three launchers, and the running browser process (no --type=), carry --top-chrome-touch-ui=enabled
+    def check_chrome_touch():
+        sw = "--top-chrome-touch-ui=enabled"
+        launchers = {f: read(f"/home/user/{f}") or "" for f in (
+            ".local/share/applications/google-chrome.desktop", ".local/share/applications/com.google.Chrome.desktop",
+            "Desktop/google-chrome.desktop")}
+        if not any(sw in t for t in launchers.values()):
+            return                      # never installed, or taken out with --undo
+        bad = [f"~/{f} 有启动行不带" for f, text in launchers.items()
+               if any(sw not in ln for ln in text.splitlines()
+                      if re.match(r"Exec=(env \S+ )*(/usr/bin/google-chrome|/opt/google/chrome/)", ln))]
+        for p in glob.glob("/proc/[0-9]*"):
+            try:
+                if os.readlink(p + "/exe") != "/opt/google/chrome/chrome":
+                    continue
+                cmd = open(p + "/cmdline", "rb").read().replace(b"\0", b" ").decode(errors="replace")
+            except OSError:
+                continue
+            if "--type=" not in cmd and sw not in cmd:
+                bad.append("正在跑的 Chrome 没带（改之前开的，或从别的入口开的：完全退出后从菜单、Dock 或桌面图标重开）")
+                break
+        if bad:
+            say("WARN", "Chrome 触摸界面：" + "；".join(bad)
+                + ("（重跑 linux/display/chrome-touch-ui.py）" if any("启动行" in b for b in bad) else ""))
+        else:
+            say("OK", "Chrome 用触摸界面启动（--top-chrome-touch-ui=enabled）")
+    guard("Chrome 触摸界面", check_chrome_touch)
+
+    # Chrome's launcher (2026-11-16, linux/display/chrome-launcher/): Google's /opt/google/chrome/google-chrome reads no
+    # flags file, so a Chrome started from a web-app launcher Chrome wrote itself ran without any of the .desktop's
+    # switches (11-15 21:40: held the speaker open all night, system domain off). Ours sits in its place, Google's is
+    # diverted to google-chrome.distrib (dpkg-divert: updates land there). /var/lib/dpkg/diversions holds the
+    # diversions as line triplets: original, diverted-to, package (":" = --local)
+    def check_chrome_launcher():
+        dst, div = "/opt/google/chrome/google-chrome", "/opt/google/chrome/google-chrome.distrib"
+        if not os.path.exists("/opt/google/chrome/chrome"):
+            return                      # no Chrome here
+        ours = "y700-chrome-launcher" in (read(dst) or "")
+        if not ours and os.path.exists("/var/lib/y700/chrome-launcher.undone"):
+            return                      # taken out with install.sh --undo
+        lines = (read("/var/lib/dpkg/diversions") or "").splitlines()
+        diverted = any(lines[i:i + 2] == [dst, div] for i in range(0, len(lines) - 1, 3))
+        bad = []
+        if not ours:
+            bad.append("官方启动脚本外面没套 y700 那层，从网页应用图标、链接开的 Chrome 不带开关（装 linux/display/chrome-launcher/install.sh）")
+        if not diverted:
+            bad.append(f"dpkg 没登记 {dst} → google-chrome.distrib 的转移，Chrome 一升级就把我们那层盖掉（重跑 install.sh）")
+        if not os.path.exists(div):
+            bad.append(f"{div} 不在，经我们那层开的 Chrome 起不来（重装 google-chrome-stable 再跑 install.sh）")
+        if bad:
+            say("WARN", "Chrome 启动脚本：" + "；".join(bad))
+        else:
+            say("OK", "Chrome 不管从哪个入口开都带启动项里的开关（官方启动脚本外套着 y700 那层，dpkg 登记着转移）")
+    guard("Chrome 启动脚本", check_chrome_launcher)
+
     # ChatGPT (OpenAI's Electron app, 2026-10-22, linux/daily/chatgpt-wayland-ime.sh): the deb's launcher runs it on
     # XWayland with GTK3 and no IM module, so the screen keyboard never pops in its chat box. The user-level override
     # (same id) and the desktop icon start it as a Wayland client with Chromium's IME switches; both are the deb's
@@ -1017,7 +1174,7 @@ def main():
         sys_entry = read("/usr/share/applications/chatgpt.desktop")
         if sys_entry is None:
             return                      # not installed
-        flags = "--ozone-platform=wayland --enable-wayland-ime --wayland-text-input-version=3"
+        flags = "--ozone-platform=wayland --enable-wayland-ime --wayland-text-input-version=3 --enable-features=WaylandExternalBeginFrameSource"
         expect = re.sub(r"^(Exec=[^ ]*chatgpt)( .*)?$", lambda m: m.group(1) + " " + flags + (m.group(2) or ""),
                         sys_entry, flags=re.M)
         bad = []
@@ -1174,14 +1331,15 @@ def main():
     def check_magicmouse():
         rule = read("/etc/udev/rules.d/90-y700-magicmouse.rules") is not None
         loader = read("/usr/local/sbin/y700-extra-modules") is not None
-        if not rule and not loader:
+        conf = os.path.exists("/etc/modprobe.d/hid_magicmouse.conf")
+        if not rule and not loader and not conf:
             return
         rel = cur["kernel"]
         intree = os.path.exists(f"/lib/modules/{rel}/kernel/drivers/hid/hid-magicmouse.ko")
         extra = os.path.exists(f"/usr/local/lib/y700-extra-modules/{rel}/hid-magicmouse.ko")
         src = "内核自带" if intree else ("树外 /usr/local/lib/y700-extra-modules/" if extra else "")
         bad = []
-        if not (rule and loader):
+        if (rule or loader) and not (rule and loader):
             bad.append("90-y700-magicmouse.rules 和 /usr/local/sbin/y700-extra-modules 少了一个（sh linux/owner-devices/install.sh）")
         if not src:
             bad.append(f"内核 {rel} 没带 hid-magicmouse，/usr/local/lib/y700-extra-modules/{rel}/ 也没有——换内核忘了带（y20 起内核自带）")
@@ -1203,7 +1361,8 @@ def main():
         if bad:
             say("WARN", "Magic 鼠标驱动：" + "；".join(bad) + "（README「Magic 键鼠」）")
         else:
-            say("OK", "Magic 鼠标驱动：" + (f"接着 {len(mice)} 个，驱动 magicmouse" if mice else "没接") + f"；hid-magicmouse {src}，规则和加载脚本在")
+            tail = "，规则和加载脚本在" if (rule and loader) else "（原生内建模式）"
+            say("OK", "Magic 鼠标驱动：" + (f"接着 {len(mice)} 个，驱动 magicmouse" if mice else "没接") + f"；hid-magicmouse {src}{tail}")
     guard("Magic 鼠标驱动", check_magicmouse)
 
     # Bluetooth firmware (11-05, README「每日体检」): hci_qca loads qca/brhbtfw20.mbn + brhbtnv20.bin into the chip; when
@@ -1404,6 +1563,44 @@ def main():
         say("WARN", f"{scope} GPU 卡死{' 至少' if h['capped'] else ''} {h['n']} 次：{'；'.join(who)}" + ("。" + "；".join(hints) if hints else ""))
     guard("GPU 卡死", check_gpu_hangs)
 
+    # kernel WARNING / BUG / stall lines of this boot (11-13 review). The pstore items only see what a dying kernel left
+    # and the GPU item only hangcheck lines: on 11-12 a probe script of ours read dri/*/crtc-*/state 36 times, each read
+    # one WARN_ON splat (README, linux/power/ddrvote-probe.sh), and the run was 64 OK. The baseline keeps this boot's
+    # count, like y700-batteryd's restarts: new lines are a WARN in every run until a --save has reported them. A count
+    # below the baseline (journald rotated this boot's early lines away) is nothing new
+    def check_kernel_splats():
+        if "ksplat" in old:
+            cur["ksplat"] = old["ksplat"]             # kept as it was when the journal cannot be read
+        rc, out, err = run_rc(["journalctl", "-k", "-b", "--no-pager", "-q", "-o", "cat", "-g", KSPLAT_GREP])
+        if rc not in (0, 1) or (rc == 1 and err):
+            say("INFO", f"内核告警：查不了，journalctl 没答上来（{err or out or ('超时' if rc is None else rc)}）")
+            return
+        sigs, last = {}, ""
+        for l in out.splitlines():
+            if re.search(KSPLAT_GREP, l):
+                # where it fired, without what differs from one splat to the next (offsets, CPU, comm/pid)
+                last = re.sub(r"CPU: \d+ PID: \d+ at |\+0x[0-9a-f]+/0x[0-9a-f]+.*|, CPU#\d+:.*", "", l.strip())[:110]
+                sigs[last] = sigs.get(last, 0) + 1
+        n = sum(sigs.values())
+        cur["ksplat"] = {"boot8": cur["boot8"], "n": n}
+        if not n:
+            say("OK", "本次开机内核没有 WARNING / BUG / 卡死告警")
+            return
+        top = "；".join(f"{s} ×{k}" for s, k in sorted(sigs.items(), key=lambda kv: -kv[1])[:3])
+        base = old.get("ksplat")
+        if not isinstance(base, dict):
+            say("INFO", f"本次开机内核已有 {n} 条告警：记入基线，以后只报新的（{top}）")
+            return
+        b = base.get("n")
+        since = b if base.get("boot8") == cur["boot8"] and isinstance(b, int) else 0
+        if n > since:
+            say("WARN", f"内核自上次体检以来新报了 {n - since} 条告警（本次开机共 {n} 条：{top}；最新一条 {last}）。"
+                        "不一定有后果，但要知道是谁触发的：journalctl -k -b -o short-iso -g '^WARNING: |BUG: ' | tail -3 看时间，"
+                        "再看那一刻谁在跑。有先例：脚本读了 debugfs 的 dri/*/crtc-*/state，每读一次一条（README ddrvote-probe 那行）")
+        else:
+            say("OK", f"自上次体检以来内核没有新告警（本次开机共 {n} 条，已报过：{top}）")
+    guard("内核告警", check_kernel_splats)
+
     # the Wi-Fi / display watchdogs: started by y700-kmsg-watch when the kernel logs their error line
     # (linux/net/KMSG-WATCH.md, 2026-10-16); until that is installed, by their once-a-minute timers
     watchdog_timers = ("y700-wifi-watchdog.timer", "y700-display-watchdog.timer")
@@ -1449,18 +1646,24 @@ def main():
     # file names the interface. And KWin's blur effect: the curtain is a frosted sheet over the whole screen; on
     # 10-22 the effect turned out not loaded at all in the session (the curtain was a thin tint over sharp icons)
     def check_control_center_gestures():
-        if not os.path.exists("/home/user/.config/systemd/user/y700-cc-pull.service"):
+        cc_pull_exists = os.path.exists("/home/user/.config/systemd/user/y700-cc-pull.service")
+        cc_exists = os.path.exists("/home/user/.config/systemd/user/y700-control-center.service")
+        if not cc_pull_exists and not cc_exists:
             return
         bad = []
-        state = run(["systemctl", "--user", "is-active", "y700-cc-pull.service"], user=True)
-        # the strip is y700-shellbar's once that runs (its status bar takes the pull; install.sh disables y700-cc-pull,
-        # and check_shellbar warns when both are up): no complaint about the old unit then
+        # the strip is y700-shellbar's once that runs (its status bar takes the pull; y700-cc-pull was retired 2026-12-01)
         shellbar = run(["systemctl", "--user", "is-active", "y700-shellbar.service"], user=True) == "active"
-        if state != "active" and not shellbar:
-            bad.append(f"下拉条 y700-cc-pull.service 是 {state}（右上往下拉不出面板）")
+        # the desktop mode stops the shellbar (and its strip) on purpose; y700-edge stays, in its desktop mode (11-26:
+        # the right edge opens the control centre; which mode it is in, y700-desktopmode status checks)
+        desk = desktop_mode()
+        if cc_pull_exists:
+            state = run(["systemctl", "--user", "is-active", "y700-cc-pull.service"], user=True)
+            if state != "active" and not shellbar and not desk:
+                bad.append(f"下拉条 y700-cc-pull.service 是 {state}（右上往下拉不出面板）")
         if "true" not in run(["busctl", "--user", "call", "org.kde.KWin", "/Scripting", "org.kde.kwin.Scripting",
                               "isScriptLoaded", "s", "y700-edge"], user=True):
-            bad.append("KWin 脚本 y700-edge 没加载（左右边缘返回键、控制中心「显示桌面」都没了）")
+            bad.append("KWin 脚本 y700-edge 没加载（" + ("桌面模式下右边缘叫不出控制中心" if desk else "左右边缘返回键")
+                       + "、控制中心「显示桌面」都没了）")
         if "org_kde_kwin_fake_input" not in (read("/usr/local/share/applications/y700-control-center.desktop") or ""):
             bad.append("/usr/local/share/applications/y700-control-center.desktop 缺 fake_input 授权（返回键发不出去）")
         if "true" not in run(["busctl", "--user", "call", "org.kde.KWin", "/Effects", "org.kde.kwin.Effects",
@@ -1468,6 +1671,9 @@ def main():
             bad.append("KWin 模糊特效 blur 没加载（下拉帘子背后没有毛玻璃）")
         if bad:
             say("WARN", "控制中心手势：" + "；".join(bad) + "——sh linux/controlpanel/y700-control-center/install.sh")
+        elif desk:
+            say("OK", "控制中心手势在桌面模式下：右边缘向内滑叫出控制中心；顶边下拉和左右返回按设计关着"
+                      "（拔掉鼠标自动回来），模糊特效在")
         else:
             say("OK", "控制中心手势就绪（顶边下拉、左右边缘返回、模糊特效）")
     guard("控制中心手势", check_control_center_gestures)
@@ -1509,7 +1715,9 @@ def main():
             say("WARN", f"台前调度：kwinrc 记的是「{'开' if want else '关'}」，脚本最后一句是「{last.split('y700-stage: ', 1)[-1]}」"
                         "（控制中心的「台前调度」点两下对齐；还不对看 journalctl --user -b | grep y700-stage）")
         else:
-            say("OK", f"台前调度就绪（y700-stage 已加载，{'开着' if want else '关着'}，和控制中心的开关一致）")
+            parked = desktop_mode() and not want and os.path.exists(DM_STAGE_OFF)
+            say("OK", f"台前调度就绪（y700-stage 已加载，{'开着' if want else '关着'}，和控制中心的开关一致"
+                      + ("；桌面模式暂时关的，拔掉鼠标自动打开" if parked else "") + "）")
         # the round corners (kwin-corners/, 11-09): a KWin upgrade makes the old plugin unloadable and the apt hook
         # rebuilds it; a rebuild that failed leaves the stage square-cornered without a word. Loaded only once the
         # stage has been on (the script asks for it), so "not loaded" counts only while it is on. No stamp = never
@@ -1567,6 +1775,122 @@ def main():
         say("OK", "分屏就绪（y700-split 已加载，KWin 自带的贴边已关）")
     guard("分屏", check_split)
 
+    # the screen's turn (11-13): one of ROTATE_FX in place of KWin's own screentransform, which kwinrc switches off;
+    # the one whose kwinrc key is on and which has a stamp. Three states bring the ugly turn back without a word: the
+    # plugin is for another KWin (the apt hook's rebuild did not happen: KWin refuses it, and with its own effect off
+    # the screen turns with no transition at all), it is not loaded, or another effect that turns the screen is loaded
+    # beside it (both draw the turn). No stamp, or both keys off = not ours to watch: no line. How the turn looks is
+    # the headless bed's and the owner's eyes.
+    def check_rotate():
+        def enabled(name):
+            return run(["kreadconfig6", "--file", "kwinrc", "--group", "Plugins", "--key", f"{name}Enabled"],
+                       user=True) == "true"
+        fx = next(((i, (slurp(s) or "").strip(), h, t) for i, s, h, t in ROTATE_FX
+                   if (slurp(s) or "").strip() and enabled(i)), None)
+        if not fx:
+            return
+        fid, stamp, how, tag = fx
+        kv = cur["pkgs"]["kwin-wayland"]
+        if stamp != kv:
+            say("WARN", f"转屏特效 {fid} 是为 KWin {stamp} 编的，现在是 {kv}：自动重编没成功，转屏没有过渡、直接跳"
+                        f"（journalctl -t {tag}；手动 {how}）")
+            return
+        names = set(re.findall(r'"([^"]+)"', run(["busctl", "--user", "get-property", "org.kde.KWin", "/Effects",
+                                                    "org.kde.kwin.Effects", "loadedEffects"], user=True) or ""))
+        st_temp = sorted(n for n in names if re.fullmatch(r"y700_st_\d+", n))
+        if fid not in names and not (fid == "y700_screentransform" and st_temp):
+            say("WARN", f"转屏特效 {fid} 没加载，转屏没有过渡、直接跳（journalctl --user -b | grep -i {tag}；重跑 {how}）")
+            return
+        both = sorted(n for n in names if n == "screentransform" or (n in {i for i, *_ in ROTATE_FX} and n != fid)
+                      or (n in st_temp and (fid != "y700_screentransform" or fid in names or len(st_temp) > 1)))
+        if both:
+            say("WARN", f"转屏特效 {fid} 和 {'、'.join(both)} 同时加载着，两个会一起画"
+                        f"（kwinrc [Plugins] 里只该开 {fid}Enabled；重跑 {how}）")
+            return
+        say("OK", f"转屏特效就绪（{fid} 已加载，KWin 自带的 screentransform 已关）")
+    guard("转屏", check_rotate)
+
+    # a wake without a spin (11-13, the friend's linux/display/rotsync): KWin lets go of the accelerometer while the panel is
+    # off and, waking, shows its stored manual rotation (kwinoutputconfig.json "transform") before the sensor's again:
+    # on Gen5 one or two turns per wake whenever the two differ (measured 11-13). y700-keeprot hands KWin the live
+    # rotation as the manual one 1.5 s after every turn. Disabled is its documented undo, so no line then
+    def check_rotsync():
+        if not os.path.exists("/home/user/.config/systemd/user/y700-rotsync.service") \
+                or run(["systemctl", "--user", "is-enabled", "y700-rotsync.service"], user=True) != "enabled":
+            return
+        state = run(["systemctl", "--user", "is-active", "y700-rotsync.service"], user=True)
+        if state != "active":
+            say("WARN", f"亮屏不乱转（y700-rotsync）是 {state}：记下的方向和当前方向不一样时，每次亮屏都会先转一下再转回来"
+                        "（journalctl --user -b -u y700-rotsync；内屏不叫 DSI-1 时 y700-keeprot 报 not found；"
+                        "重跑 sh /usr/local/src/y700-rotsync/install.sh）")
+            return
+        r = run(["systemctl", "--user", "show", "-p", "NRestarts", "--value", "y700-rotsync.service"], user=True)
+        if r.isdigit() and int(r) > 5:
+            say("WARN", f"亮屏不乱转（y700-rotsync）自动重启了 {r} 次：KWin 没走它不该退出"
+                        "（journalctl --user -b -u y700-rotsync）")
+            return
+        last = run(["sh", "-c", "journalctl --user -b -u y700-rotsync --no-pager -o cat"
+                                " | grep -E ' (applied|failed|sent)$|^failure: ' | tail -1"], user=True)
+        if last.endswith(" failed") or last.startswith("failure: "):
+            say("WARN", f"亮屏不乱转：KWin 没接受 y700-keeprot 交的方向（{last[:80]}），亮屏可能还会乱转"
+                        "（journalctl --user -b -u y700-rotsync）")
+        else:
+            say("OK", "亮屏不乱转在跑（y700-rotsync：每次转屏后把当前方向记成手动方向）")
+    guard("亮屏不乱转", check_rotsync)
+
+    # two fingers held still = a right click, and the dock up while something is dragged (11-14, the friend's
+    # linux/gesture/longpress, from Y700-linux gen5 until 11-24, put into the running session by the merge branch). As with the gate
+    # effect, a build for another KWin is not loaded at all. Its --remove deletes the stamp and the kwinrc key: either
+    # one gone means not installed, no line
+    def check_longpress():
+        stamp = (slurp("/usr/local/share/y700-longpress/kwin-version") or "").strip()
+        if not stamp or run(["kreadconfig6", "--file", "kwinrc", "--group", "Plugins", "--key", "y700_longpressEnabled"],
+                            user=True) != "true":
+            return
+        kv = cur["pkgs"]["kwin-wayland"]
+        if stamp != kv:
+            say("WARN", f"双指长按右键是为 KWin {stamp} 编的，现在是 {kv}：自动重编没成功，双指按住不出右键、拖文件时 Dock 不出来"
+                        "（journalctl -t y700-longpress；手动 sh /usr/local/src/y700-longpress/install.sh）")
+            return
+        if "true" not in run(["busctl", "--user", "call", "org.kde.KWin", "/Effects", "org.kde.kwin.Effects",
+                              "isEffectLoaded", "s", "y700_longpress"], user=True):
+            say("WARN", "双指长按右键（y700_longpress）没加载：KWin 升级、自动重编之后要重新登录一次"
+                        "（journalctl --user -b | grep -i longpress；重跑 sh /usr/local/src/y700-longpress/install.sh）")
+            return
+        say("OK", "双指长按右键已加载，版本对得上（y700_longpress：双指按住 0.5 秒是右键，拖东西时叫出 Dock）")
+    guard("双指长按", check_longpress)
+
+    # the clipboard manager (README "剪贴板", 11-14, linux/clipboard): without Klipper a copy dies with the app that made
+    # it and the keyboard's clipboard page is empty. y700-klipper hosts Plasma's own through libklipper6's internal
+    # Klipper::self(), so a plasma-workspace update can break it (crash at start: restarts, then failed). It steps aside
+    # (exit 0) when something else already owns org.kde.klipper, e.g. a panel's clipboard applet: that is fine too.
+    # Unit file gone = not installed; disabled = the owner switched it off: no line either way
+    def check_klipper():
+        if not os.path.exists("/home/user/.config/systemd/user/y700-klipper.service") \
+                or run(["systemctl", "--user", "is-enabled", "y700-klipper.service"], user=True) != "enabled":
+            return
+        owner = run(["sh", "-c", "busctl --user list --no-pager | awk '$1 == \"org.kde.klipper\" && $3 != \"-\" { print $3; exit }'"], user=True)
+        state = run(["systemctl", "--user", "is-active", "y700-klipper.service"], user=True)
+        if owner.startswith("ERROR"):
+            say("INFO", f"剪贴板：查不了 org.kde.klipper（{owner[:80]}）")
+            return
+        if owner and owner != "y700-klipper":
+            say("OK", f"剪贴板由 {owner} 管着（org.kde.klipper），y700-klipper 让开了")
+            return
+        if state != "active" or owner != "y700-klipper":
+            stamp = (slurp("/usr/local/share/y700-klipper/libklipper-version") or "").strip()
+            now = run(["dpkg-query", "-W", "-f", "${Version}", "libklipper6"])
+            why = (f"libklipper6 从 {stamp} 升到了 {now}，Klipper 的内部接口可能变了：重跑 sh /usr/local/src/y700-klipper/install.sh"
+                   "（先跑测试床，过了才装）") if stamp and now and stamp != now else "journalctl --user -b -u y700-klipper"
+            say("WARN", f"剪贴板管家 y700-klipper 是 {state}，没人管剪贴板：复制的东西在原程序关掉后就没了、键盘的剪贴板页是空的（{why}）")
+            return
+        r = run(["systemctl", "--user", "show", "-p", "NRestarts", "--value", "y700-klipper.service"], user=True)
+        if r.isdigit() and int(r) > 3:
+            say("WARN", f"剪贴板管家 y700-klipper 自动重启了 {r} 次（本次开机以来），崩了才会这样（journalctl --user -b -u y700-klipper）")
+            return
+        say("OK", "剪贴板管家在跑（y700-klipper，Plasma 自带的 Klipper：复制的东西在原程序关掉后还在，键盘剪贴板页有历史）")
+    guard("剪贴板", check_klipper)
+
     # the curtain's blur on the live screen (linux/controlpanel/y700-control-center/tests/blur-flicker.sh, 10-22): a fake
     # finger pulls the curtain while every frame KWin renders is kept; a frame tinted but sharp is the flicker that was
     # fixed that day (README「下拉模糊闪烁」). The test takes the screen for 4 s, so this does not run it: it checks the
@@ -1591,6 +1915,35 @@ def main():
         else:
             say("OK", "控制中心帘子模糊：上次自检 " + " ".join(last.split(" ")[:2]) + " 通过，工具齐全")
     guard("控制中心模糊自检", check_control_center_blur)
+
+    # KWin's blur giving up on a frame (11-13): a client handed it a region with only a few px inside the window, the
+    # last downsampled texture came out 0 px high, the frame went out unblurred with three lines in the session's
+    # journal. Ours did, on every pull of the curtain and every app opened (the dock sliding away); wlblur.h blurFit
+    # stops them. Counted per boot against the baseline like the kernel's alarm lines: whoever starts again shows here
+    def check_kwin_blur_fail():
+        if "kwinblur" in old:
+            cur["kwinblur"] = old["kwinblur"]         # kept as it was when the journal cannot be read
+        rc, out, err = run_rc(["journalctl", "-b", "--no-pager", "-q", "-o", "cat", "_UID=1000", "-g", KWIN_BLURFAIL])
+        if rc not in (0, 1) or (rc == 1 and err):
+            say("INFO", f"KWin 模糊失败：查不了，journalctl 没答上来（{err or out or ('超时' if rc is None else rc)}）")
+            return
+        n = sum(1 for l in out.splitlines() if KWIN_BLURFAIL in l)
+        cur["kwinblur"] = {"boot8": cur["boot8"], "n": n}
+        base = old.get("kwinblur")
+        if not n:
+            say("OK", "本次开机 KWin 没有模糊失败的帧")
+        elif not isinstance(base, dict):
+            say("INFO", f"本次开机 KWin 已有 {n} 帧模糊失败：记入基线，以后只报新的（11-13 修之前帘子每次下拉、Dock 每次滑走滑回都有）")
+        else:
+            b = base.get("n")
+            since = b if base.get("boot8") == cur["boot8"] and isinstance(b, int) else 0
+            if n > since:
+                say("WARN", f"KWin 自上次体检以来又有 {n - since} 帧模糊失败（本次开机共 {n} 帧）：有模糊面只露出几像素还在交模糊区域。"
+                            "journalctl -b _UID=1000 -o short-precise -g 'kwin_effect_blur: Failed' | tail -3 看时间，对那一刻谁在滑进滑出；"
+                            "帘子、Dock、横幅都走 wlblur.h 的 blurFit（改了它要连 shellbar 一起重编），作者不用平板时跑 blur-flicker.sh 复现")
+            else:
+                say("OK", f"自上次体检以来 KWin 没有新的模糊失败（本次开机共 {n} 帧，已报过）")
+    guard("KWin 模糊失败", check_kwin_blur_fail)
 
     # the dock's glass inside the task switcher (linux/dock/tests/dock-glass-run.sh, 10-22): while its cards are up the
     # effect paints the dock itself, and without PanelGlass (taskswitcher/ui/TaskSwitcher.qml) that copy had no blur:
@@ -1645,6 +1998,183 @@ def main():
             say("OK", "控制中心胶囊滑杆（按下不跳、相对拖动）：上次自检 " + " ".join(parts[:2]) + " 通过")
     guard("控制中心胶囊滑杆自检", check_pill_drag)
 
+    # the control centre's motion pieces (11-13, the owner's picks from linux/design/motion-compare-20261113.html;
+    # linux/controlpanel/y700-control-center/tests/motion-test.sh): the press feedback (qml/Press.qml) and the curtain's
+    # release spring (qml/Settle.qml), each run on its own offscreen at three animation speeds. The verdict is stamped
+    # with the sha256 (12) of the QML dir's *.qml in name order; the installed QML is read at run time, so a verdict
+    # for other files means these were never tested: rerun (nothing touches the screen), whatever it said
+    def check_cc_motion():
+        d = "/usr/local/share/y700-control-center/qml"
+        if not os.path.exists(d + "/Press.qml"):
+            return
+        h = hashlib.sha256()
+        try:
+            for f in sorted(glob.glob(d + "/*.qml")):
+                h.update(open(f, "rb").read())
+            want = h.hexdigest()[:12]
+        except OSError:
+            want = ""
+        last = (read("/var/lib/y700/cc-motion-last.txt") or "").strip()
+        parts = last.split()
+        tested = last.rsplit(" qml ", 1)[1] if " qml " in last else ""
+        run_it = "sh /usr/local/share/y700-control-center/tests/motion-test.sh"
+        if not last:
+            say("INFO", "控制中心动效自检还没跑过：跑 " + run_it + "（离屏，不动屏幕）")
+        elif not want or tested != want:
+            say("INFO", f"控制中心动效自检上次测的不是现在装的 QML（装着 {want or '读不到'}，测过 {tested or '不明'}）：重跑 " + run_it)
+        elif len(parts) < 3 or not parts[2].startswith("OK"):
+            say("WARN", "控制中心动效自检上次没过：" + last[:200] + "——MOTION_VERBOSE=1 重跑看是哪一项，修好再跑 motion-test.sh")
+        else:
+            say("OK", "控制中心动效（按压两档、帘子松手弹簧、跟系统动画速度）：上次自检 " + " ".join(parts[:2]) + " 通过")
+    guard("控制中心动效自检", check_cc_motion)
+
+    # the lock screen with its own keyboard (11-18, linux/lockscreen/): a user copy of Plasma's shell package with our
+    # LockScreenUi.qml in it. A Plasma upgrade can leave the copy behind (old lockscreen files, or a new top-level entry
+    # plasmashell would miss); the apt hook resyncs it after every dpkg run, and this says when it did not. The test
+    # bed's verdict is stamped with the sha256 (12) of the QML it tested; a verdict for other QML means the installed
+    # one was never tested: rerun (offscreen, nothing on the screen)
+    def check_lockscreen():
+        q = "/usr/local/share/y700-lockscreen/LockScreenUi.qml"
+        if not os.path.exists(q):
+            return
+        sync = run(["/usr/local/sbin/y700-lockscreen-sync", "--check"], timeout=30)
+        if not sync.startswith("LOCKSCREEN_OK"):
+            say("WARN", "锁屏键盘：用户副本和 Plasma 的包对不上（" + sync[:160] + "）——跑 y700-lockscreen-sync 重建；"
+                        "apt 钩子 /etc/apt/apt.conf.d/80y700-lockscreen 本该自己做，看它还在不在")
+            return
+        want = (file_hash(q) or "")[:12]
+        last = (read("/var/lib/y700/lockscreen-test-last.txt") or "").strip()
+        parts = last.split()
+        tested = last.rsplit(" qml ", 1)[1] if " qml " in last else ""
+        run_it = "sh /usr/local/share/y700-lockscreen/tests/lockscreen-test.sh"
+        if not last or not want or tested != want:
+            say("INFO", f"锁屏键盘自检上次测的不是现在装的 QML（装着 {want or '读不到'}，测过 {tested or '没跑过'}）：重跑 " + run_it + "（离屏，不动屏幕）")
+        elif len(parts) < 3 or not parts[2].startswith("OK"):
+            say("WARN", "锁屏键盘自检上次没过：" + last[:200] + "——LOCK_VERBOSE=1 重跑看是哪一项（" + run_it + "）")
+        else:
+            say("OK", "锁屏键盘（用户副本跟 Plasma 一致、离屏自检 " + " ".join(parts[:2]) + " 通过）")
+    guard("锁屏键盘", check_lockscreen)
+
+    # the battery page's look and motion numbers (11-13, the owner's pick from the same mock-up;
+    # linux/power/battery/page/tests/motion-test.sh): vivo's radius ladder, press 0.97 on Press.qml, the segmented
+    # block's 250 ms slide, every duration times the animation speed. The page's QML is compiled into its binary, so
+    # the verdict is stamped with the sha256 (12) of the installed page; install.sh --page runs the check right after
+    # it installs, so a verdict for another page means someone put a binary there by hand
+    def check_batpage_motion():
+        page = "/usr/local/libexec/y700-battery-page"
+        run_it = "sh /root/src/y700-battery-page/tests/motion-test.sh"
+        if not os.path.exists(page):
+            return
+        want = (file_hash(page) or "")[:12]
+        last = (read("/var/lib/y700/batpage-motion-last.txt") or "").strip()
+        parts = last.split()
+        tested = last.rsplit(" page ", 1)[1] if " page " in last else ""
+        if not last:
+            say("INFO", "电池页圆角和动效自检还没跑过（11-13 之前装的页面没有这项）：重装页面（install.sh --page）时会自己跑；"
+                        "单独跑 " + run_it + "（离屏，不动屏幕）")
+        elif not want or tested != want:
+            say("INFO", f"电池页圆角和动效自检上次测的不是现在装的页面（装着 {want or '读不到'}，测过 {tested or '不明'}）：重跑 " + run_it)
+        elif len(parts) < 3 or not parts[2].startswith("OK"):
+            say("WARN", "电池页圆角和动效自检上次没过：" + last[:200] + "——MOTION_VERBOSE=1 重跑看是哪一项（" + run_it + "）")
+        else:
+            say("OK", "电池页圆角和动效（圆角 12 / 18、按压 0.97、滑块 250 ms、跟系统动画速度）：上次自检 " + " ".join(parts[:2]) + " 通过")
+    guard("电池页圆角和动效自检", check_batpage_motion)
+
+    # the shell's motion numbers (11-13, the last block of the owner's picks from the same mock-up). The shellbar's
+    # QML is plain files read at run time from /usr/local/share, and none of it stands up without the program (the
+    # banners and the drawer hang off its C++ objects), so the lines themselves are read here, every run, no stamp:
+    # each `duration:` is times the animation speed, the drawer goes in and out in 300 ms on vivo's standard curve,
+    # the banners and their pills press on Press.qml at 0.97, the banners' window outlives the last card by a time
+    # that follows the speed too, and Press.qml's code is the control centre's. What lines cannot show (the drawer
+    # really taking 300 ms, no QML error) is linux/dock/tests/look.sh's, in the bed
+    def check_shell_motion():
+        d = "/usr/local/share/y700-shellbar/qml"
+        if not os.path.exists(d + "/Dock.qml"):
+            return
+        fix = "重装 sh /usr/local/src/y700-shellbar/install.sh（会重启状态栏和 dock，先跟作者说）"
+        if not os.path.exists(d + "/Press.qml"):
+            say("WARN", "Dock 动效：装着的是 11-13 之前的 QML（没有 Press.qml），抽屉、横幅按压和时长还是旧的——" + fix)
+            return
+
+        def code(text):
+            return [l.split("//")[0].rstrip() for l in (text or "").splitlines()]
+        off, qml = [], {}
+        for f in sorted(glob.glob(d + "/*.qml")):
+            name = os.path.basename(f)
+            qml[name] = code(read(f, ""))
+            for n, l in enumerate(qml[name], 1):
+                if "duration:" in l and not re.search(r"\.k\b|longDuration", l):
+                    off.append(f"{name} 第 {n} 行的时长没乘系统动画速度")
+        ban = qml.get("Banners.qml", [])
+        if sum("Press on scale {}" in l for l in ban) != 2 or any("pressed ? 0.96" in l for l in ban):
+            off.append("Banners.qml 的横幅和按钮没都用 Press.qml 的 0.97 按压")
+        if not any("id: linger" in l and "* win.k" in l for l in ban):
+            off.append("Banners.qml 的 linger 定时器没跟系统动画速度（放慢时最后一张横幅会被截断）")
+        grid = [l for l in qml.get("AppGrid.qml", []) if "Behavior on shownT" in l]
+        if len(grid) != 1 or "duration: 300 * win.k" not in grid[0] or "[0.23, 1, 0.32, 1, 1, 1]" not in grid[0]:
+            off.append("AppGrid.qml 的抽屉开合不是 300 ms、(0.23, 1, 0.32, 1)")
+        cc = read("/usr/local/share/y700-control-center/qml/Press.qml")
+        if cc is not None and [l for l in code(cc) if l.strip()] != [l for l in qml.get("Press.qml", []) if l.strip()]:
+            off.append("Press.qml 的代码和控制中心那份不一样（两份要一起改）")
+        if off:
+            say("WARN", "Dock 动效和定下来的对不上：" + "；".join(off[:4]) + (f"；另有 {len(off) - 4} 处" if len(off) > 4 else "")
+                        + "——照仓里 linux/dock/y700-shellbar/qml 改回，" + fix)
+        else:
+            say("OK", "Dock 动效（抽屉开合 300 ms、横幅按压 0.97、时长都跟系统动画速度）：装着的 QML 对得上")
+    guard("Dock 动效自检", check_shell_motion)
+
+    # the task switcher's share of the same block (11-13). Its QML and stack.js are plain files KWin reads at login
+    # from ~user/.local/share/kwin/effects; read here every run, no stamp: every `duration:` is times the
+    # animation speed (but the ticker's clock and the 3 s countdown bar: time, not motion), the springs are stepped
+    # with the speed and judge "at rest" on their own clock, the clear button presses at 0.90 / 0.97 on vivo's pair of
+    # curves, the fade-out is 180 ms (KWin takes the view away 200 ms after it starts, so not the table's 300) and
+    # the toast comes and goes on the standard transition. What lines cannot show is the beds': tests/
+    # ts-spring-test.sh (the springs really take speed times as long) and tests/ts-scenarios/speed.sh (KWin's
+    # Kirigami follows the setting; the flow works at 0.5 and at instant). Whether KWin runs the installed build at
+    # all is check_taskswitcher's line
+    def check_ts_motion():
+        d = "/home/user/.local/share/kwin/effects/y700-taskswitcher/contents/ui"
+        ts = read(d + "/TaskSwitcher.qml")
+        if ts is None:
+            return
+        fix = "重装 sh linux/gesture/taskswitcher/install.sh（装完要重新登录一次才生效）"
+        if "readonly property real speed:" not in ts:
+            say("WARN", "多任务卡片动效：装着的是 11-13 之前的界面文件，「清除全部」按压、提示和时长还是旧的——" + fix)
+            return
+
+        def code(text):
+            return [l.split("//")[0].rstrip() for l in (text or "").splitlines()]
+        off = []
+        qml = {"TaskSwitcher.qml": code(ts), "StackCard.qml": code(read(d + "/StackCard.qml", ""))}
+        for name, lines in qml.items():
+            for n, l in enumerate(lines, 1):
+                if "duration:" in l and not re.search(r"\bspeed\b", l) and l.strip() not in ("duration: 3600000", "duration: 3000"):
+                    off.append(f"{name} 第 {n} 行的时长没乘系统动画速度")
+        t = qml["TaskSwitcher.qml"]
+
+        def has_line(*parts):
+            return any(all(p in l for p in parts) for l in t)
+        if not has_line("sp.step(dt, reduced, speed)"):
+            off.append("TaskSwitcher.qml 的弹簧没接系统动画速度")
+        if not has_line("(root.clearArmed ? 0.97 : 0.90)") or has_line("? 0.94 : 1"):
+            off.append("「清除全部」的按压不是 0.90 / 0.97")
+        if not has_line("(clearPress.down ? 200 : 250) * root.speed") \
+                or not has_line("clearPress.down ? [0.25, 0.45, 0.30, 1, 1, 1] : [0.25, 0.45, 0.35, 1, 1, 1]"):
+            off.append("「清除全部」的按压不是 vivo 那两条曲线（200 / 250 ms）")
+        if not has_line("duration: root.reduced ? 0 : 180 * root.speed"):
+            off.append("淡出不是 180 ms（超过 200 ms 会被 KWin 截断）")
+        if sum("duration: 200 * root.speed" in l and "[0.23, 1, 0.32, 1, 1, 1]" in l for l in t) != 2:
+            off.append("提示的进出不是 200 ms、(0.23, 1, 0.32, 1)")
+        js = "\n".join(code(read(d + "/stack.js", "")))
+        if not all(p in js for p in ("step(dt, reduced, speed)", "this.vel = u / sp", "Math.abs(this.vel) * this.sp")):
+            off.append("stack.js 的弹簧不跟系统动画速度")
+        if off:
+            say("WARN", "多任务卡片动效和定下来的对不上：" + "；".join(off[:4]) + (f"；另有 {len(off) - 4} 处" if len(off) > 4 else "")
+                        + "——照仓里 linux/gesture/taskswitcher/ui 改回，" + fix)
+        else:
+            say("OK", "多任务卡片动效（「清除全部」按压 0.90 / 0.97、提示 200 ms、时长和弹簧都跟系统动画速度）：装着的文件对得上")
+    guard("多任务卡片动效自检", check_ts_motion)
+
     # the volume pill's level when the curtain opens (10-22, linux/dock/tests/vol-open-run.sh, README「控制中心」
     # 第十三轮): show() reads the volume with one wpctl ahead of the 0.35 s status pipeline and follows the volume keys
     # with pactl subscribe while open. That is compiled into the binary, so the verdict is stamped with the sha256 (12)
@@ -1680,7 +2210,8 @@ def main():
         bad = []
         enabled = run(["systemctl", "--user", "is-enabled", "y700-shellbar.service"], user=True)
         state = run(["systemctl", "--user", "is-active", "y700-shellbar.service"], user=True)
-        if enabled == "enabled" and state != "active":
+        desk = desktop_mode()          # stopped on purpose: the KDE panel and plasmashell's notifications instead
+        if enabled == "enabled" and state != "active" and not desk:
             bad.append(f"y700-shellbar.service 是 {state}（没有状态栏和 dock）")
         if "org_kde_plasma_window_management" not in (read("/usr/local/share/applications/y700-shellbar.desktop") or ""):
             bad.append("/usr/local/share/applications/y700-shellbar.desktop 缺窗口管理授权（dock 看不到窗口）")
@@ -1692,23 +2223,66 @@ def main():
         # org.freedesktop.Notifications from its Banners.qml model and takes the name over for good. Anyone else
         # holding it while the service runs (a plasmashell restarted with its panel still there, a shellbar that came
         # up before the bus settled) means no banners, and a notification centre watching a server the apps do not talk to
+        # the status bar's background apps (11-15, linux/dock/README.md「状态栏的后台应用」): the shellbar is a tray
+        # host of its own (else no icons for apps with a tray item), and the 「退出」 in their menus runs y700-appquit
+        # --plan / menu-PID: an older y700-appquit answers with its usage and quits nothing (the icon dims for 20 s)
+        tray_bar = os.path.exists("/usr/local/share/y700-shellbar/qml/TrayMenu.qml")
+        if tray_bar and "--plan" not in (read("/usr/local/libexec/y700-appquit") or ""):
+            bad.append("装着的 y700-appquit 不认 --plan / menu-（状态栏图标菜单里的「退出」退不掉；装 linux/gesture/taskswitcher/appquit.py）")
         if state == "active":
-            owner = ""   # busctl list: NAME PID PROCESS USER CONNECTION ...; the activatable entry is a second line, all "-"
+            owner, bar_host = "", False   # busctl list: NAME PID PROCESS USER CONNECTION ...; the activatable entry is a second line, all "-"
             for line in run(["busctl", "--user", "--no-pager", "--no-legend", "list"], user=True).splitlines():
                 cols = line.split()
                 if cols[:1] == ["org.freedesktop.Notifications"] and len(cols) > 2 and cols[2] != "-":
                     owner = cols[2]
+                if cols[:1] and cols[0].startswith("org.kde.StatusNotifierHost-") and len(cols) > 2 and cols[2] == "y700-shellbar":
+                    bar_host = True
             if owner != "y700-shellbar":
                 bad.append("通知服务 org.freedesktop.Notifications 在 " + (owner or "没人")
                            + " 手里，不在 y700-shellbar（没有横幅；systemctl --user restart y700-shellbar 抢回来）")
+            if tray_bar and not bar_host:
+                bad.append("状态栏没占 org.kde.StatusNotifierHost-<pid>（带托盘项的应用不上状态栏；systemctl --user restart y700-shellbar）")
         ts = read("/home/user/.local/share/kwin/effects/y700-taskswitcher/contents/ui/TaskSwitcher.qml")
         if ts is not None and "fyi.y700.Shellbar" not in ts:
             bad.append("装着的多任务卡片 QML 里没有 B+ 钩子（应用里轻扫底边不出 dock）")
         if bad:
             say("WARN", "状态栏与 dock：" + "；".join(bad) + "——sh linux/dock/y700-shellbar/install.sh")
+        elif desk and state != "active":
+            say("OK", f"状态栏与 dock 在桌面模式下按设计停着（服务 {enabled}/{state}；拔掉鼠标自动回来）")
         else:
             say("OK", f"状态栏与 dock 就绪（服务 {enabled}/{state}）")
     guard("状态栏与 dock", check_shellbar)
+
+    # the desktop mode (linux/desktopmode, README「桌面模式」, 11-24): a real mouse or touchpad connected = the KDE
+    # desktop (KDE's panel, KWin's tablet mode off, no shellbar, gestures or task cards), none = the tablet UI. The
+    # switcher's status compares what is up with what is connected: 0 they agree, 1 they do not (a switch that went
+    # wrong half way: the shellbar and the panel both up, or neither), 2 a switch is running, 3 nobody logged in
+    def check_desktop_mode():
+        if not os.path.exists(DM_BIN):
+            return
+        rc, out, err = run_rc([DM_BIN, "status"], user=True, timeout=30)
+        f = dict(l.split(": ", 1) for l in out.splitlines() if ": " in l)
+        dev = f.get("devices", "")
+        m = re.match(r"(\d+) mouse, (\d+) keyboard", dev)
+        what = (f"{m.group(1)} 个鼠标、{m.group(2)} 个键盘" if m else dev or "读不到设备") \
+            + ("，手动关着（y700-desktopmode on 打开）" if "switched off" in dev else "")
+        names = {"desktop": "KDE 桌面", "tablet": "平板界面"}
+        want = (f.get("want", "").split(" ", 1) or [""])[0]
+        now = f.get("now", "")
+        if rc == 0:
+            say("OK", f"桌面模式：现在是{names.get(want, want)}，和连着的设备一致（{what}）")
+        elif rc == 1:
+            say("WARN", f"桌面模式：界面和连着的设备对不上（{what}，该是{names.get(want, want or '？')}；现在 {now or '读不到'}）"
+                        "——以 user 身份 y700-desktopmode apply --force 重切一次（状态栏或面板会重起，先跟作者说）；"
+                        "还不对看 journalctl --user -b -t y700-desktopmode")
+        elif rc == 2:
+            say("INFO", f"桌面模式：正在切换（{what}），过几秒再看")
+        elif rc == 3:
+            say("INFO", "桌面模式：没人登录，没法核对")
+        else:
+            say("WARN", f"桌面模式：y700-desktopmode status 没答上来（{'超时' if rc is None else f'退出码 {rc}'}"
+                        f"{'：' + err.splitlines()[-1][:120] if err else ''}）")
+    guard("桌面模式", check_desktop_mode)
 
     # the control centre's tray (the dock's stage 4, 10-23: linux/controlpanel/y700-control-center/src/tray.cpp): the
     # curtain's 「后台应用」 row lists the StatusNotifierItems kded6's watcher knows, and the watcher hands them only to a
@@ -1815,7 +2389,9 @@ def main():
     # our patches are compiled into the self-built wiliwili (2026-10-21): a rebuild after a wiliwili upgrade must
     # re-apply every one by hand, and a missed one fails silently (back to vaapi-copy, the refresh rate no longer
     # follows the video, a spinning core after a re-login...). Each adds a string only it puts into the binary.
-    WILIWILI_PATCHES = (("wiliwili-prefer-mainland-mirrors.patch", b"Video mirror order: {}"),
+    # The mirror one is Y700-linux 901e42d's since 11-15: "Mirror stall" is only in that version ("Video mirror order"
+    # is in 2f5e7e2's and the 10-13 one too). The tablet-mode and wayland-app-id patches have no string of their own.
+    WILIWILI_PATCHES = (("wiliwili-prefer-mainland-mirrors.patch", b"Mirror stall: {}"),
                         ("wiliwili-vaapi-zero-copy.patch", b"WILIWILI_DRM_RENDER_NODE"),
                         ("wiliwili-video-state.patch", b"/y700-video"),
                         ("wiliwili-glfw-wayland-disconnect.patch", b"Wayland: Lost the connection to the compositor"))
@@ -1831,8 +2407,9 @@ def main():
                         "补丁在仓库 linux/video/，在 /usr/local/src/wiliwili 上 patch -p1 再 ninja && ninja install"
                         "（README「wiliwili 断线退出」）")
         else:
-            say("OK", f"wiliwili 带着我们的 {len(WILIWILI_PATCHES)} 个补丁")
+            say("OK", f"wiliwili 带着我们的 {len(WILIWILI_PATCHES)} 个补丁（平板模式、app_id 两个没有独有的字符串，认不出）")
     guard("wiliwili 补丁", check_wiliwili_patches)
+
 
     # libcamera with our rear autofocus + lens power patches (linux/camera/, 2026-10-29), held at 0.7.0-1ubuntu2+y700.N.
     # The hold stops Ubuntu's libcamera updates, security ones too, without a word; Ubuntu's build coming back (an
@@ -1952,6 +2529,10 @@ def main():
         if j.get("cur_hz") != j.get("base_hz") and j.get("video_target") is None:
             say("WARN", f"面板停在 {j.get('cur_hz')} Hz，没有视频在要求降档（基准 {j.get('base_hz')} Hz）——"
                         "守护的切换没回去？看 journalctl --user -u y700-refresh-auto")
+        elif re.search(r'"enabled"\s*:\s*false', slurp("/home/user/.config/y700-refresh-auto.json", "") or ""):
+            # y22: kept for the battery page's foreground log only; video_target is computed even when not acted on
+            say("OK", "刷新率守护在跑，只记前台应用、不切刷新率"
+                      + ("、给内核报全屏视频的帧率" if "hint_hz" in j else "") + f"：基准 {j.get('base_hz')} Hz，现在 {j.get('cur_hz')} Hz")
         else:
             say("OK", f"刷新率守护在跑：基准 {j.get('base_hz')} Hz，现在 {j.get('cur_hz')} Hz"
                       + (f"（视频要 {j['video_target']} Hz）" if j.get("video_target") else ""))
@@ -2005,7 +2586,9 @@ def main():
         if int(cur) >= mhz * 1_000_000:
             time.sleep(11)          # maybe a gesture right now: a boost lasts at most BOOST_MAX_MS
             cur = (read(f) or "").strip()
-        if cur.isdigit() and int(cur) >= mhz * 1_000_000:
+        if not cur.isdigit():
+            say("INFO", f"触摸 boost：复查时读不到 {f}")
+        elif int(cur) >= mhz * 1_000_000:
             say("WARN", f"GPU 最低频卡在 {int(cur) // 1_000_000} MHz（触摸 boost 没放回去？journalctl -u y700-kwin-uclamp；"
                         f"systemctl restart y700-kwin-uclamp 会复位）")
         else:
@@ -2659,6 +3242,189 @@ def main():
     else:
         say("WARN", f"面板空闲降频阈值变成了 {ms60} ms（应为 500；tb323fu-ctl refresh preset power-saver）")
 
+    # kernel y22's policy 3 (touch: 164 while a finger is down, 60 after, 30 once still; linux/kernel-y22/NOTES.md) is
+    # only the kernel's default. The helper knows off/manual/auto: a policy saved in helper.toml's [refresh] is written
+    # at every boot (auto = 2), and any "tb323fu-ctl refresh auto|manual|off" sets one and saves it (2026-11-20)
+    def check_touch_refresh():
+        if not os.path.exists("/sys/module/msm/parameters/idle_refresh_touch_ms30"):
+            return                                    # a kernel before y22
+        pol = run(["cat", "/sys/module/msm/parameters/idle_refresh_policy"])
+        sec = re.search(r"(?ms)^\[refresh\]\s*$(.*?)(?=^\[|\Z)", slurp("/etc/tb323fu/helper.toml", ""))
+        saved = re.search(r'(?m)^\s*policy\s*=\s*"?([A-Za-z0-9]*)', sec.group(1)) if sec else None
+        # refresh-auto stays running on y22 only for the battery page's foreground log (fg-<boot8>.log), with
+        # "enabled": false: switching KDE's mode to 30/60 for a video would pull the touch rate down with it
+        ra_cfg = slurp("/home/user/.config/y700-refresh-auto.json", "") or ""
+        ra_up = run(["systemctl", "--user", "is-active", "y700-refresh-auto.service"], user=True) == "active"
+        bad = []
+        if pol != "3":
+            bad.append(f"内核刷新策略是 {pol}，不是 3（触摸）：echo 3 > /sys/module/msm/parameters/idle_refresh_policy")
+        if saved:
+            bad.append(f"/etc/tb323fu/helper.toml 的 [refresh] 存着 policy = {saved.group(1)}，开机会被 helperd 改回旧策略："
+                       "停 tb323fu-helperd、删这一行、再起 helperd")
+        if ra_up and not re.search(r'"enabled"\s*:\s*false', ra_cfg):
+            bad.append("refresh-auto 还在按视频切刷新率，放视频时会把触摸的满速压下去：停掉守护，把 "
+                       "~/.config/y700-refresh-auto.json 的 enabled 改成 false、base_hz 改成 KDE 现在的模式，再起守护")
+        if bad:
+            say("WARN", "触摸刷新率没生效：" + "；".join(bad) + "（linux/kernel-y22/NOTES.md「助手冲突」）")
+        else:
+            say("OK", "触摸刷新率：内核策略 3，helper.toml 没存刷新策略，refresh-auto 不切刷新率")
+        if not ra_up:
+            say("WARN", "refresh-auto 守护没在跑：电池页的前台应用记录停了，y23 上全屏视频的帧率也没人报给内核"
+                        "（y22 起它不切刷新率；以 user 身份 systemctl --user enable --now y700-refresh-auto）")
+    guard("触摸刷新率", check_touch_refresh)
+
+    # kernel y23's video hint (patch 1062, linux/kernel-y23/NOTES.md, 2026-11-20): nobody touching, the picture decides
+    # the refresh, and refresh-auto tells the kernel what a fullscreen video needs through idle_refresh_cap (the knob is
+    # the desktop user's group's at boot: /etc/tmpfiles.d/y700-refresh-hint.conf); also 60 for wiliwili's window left
+    # alone, which draws every refresh and would look fast for ever. A cap nobody owns would hold
+    # everything that moves untouched at that rate, so it is compared with what the daemon says it wrote
+    def check_video_hint():
+        knob = "/sys/module/msm/parameters/idle_refresh_cap"
+        if not os.path.exists(knob):
+            return                                    # a kernel before y23
+        def look():
+            cap = run(["cat", knob])
+            st = run(["gdbus", "call", "--session", "-d", "fyi.y700.RefreshAuto", "-o", "/RefreshAuto", "-m",
+                      "fyi.y700.RefreshAuto.status"], user=True) or ""
+            m = re.search(r'"hint_hz": *(null|\d+)', st)
+            return cap, (m.group(1) if m else None), '"covering"' in st
+        cap, hint, cov = look()
+        if cap.startswith("ERROR"):
+            say("INFO", f"视频提示：读不到 {knob}（{cap[:80]}）")
+            return
+        if cap != "0" and cap != hint:                # the daemon writes first and answers after: look once more
+            time.sleep(2)
+            cap, hint, cov = look()
+            if cap.startswith("ERROR"):
+                say("INFO", f"视频提示：读不到 {knob}（{cap[:80]}）")
+                return
+        owner = run(["stat", "-c", "%a %G", knob])
+        ra_up = run(["systemctl", "--user", "is-active", "y700-refresh-auto.service"], user=True) == "active"
+        script = read(RA_KWIN_SCRIPT) or ""
+        redo = "在平板上重跑 y700/linux/display/refresh-auto/daemon/install.sh"
+        bad = []
+        if owner != "664 user":
+            bad.append(f"内核的视频上限开关权限是 {owner}，应为 664 user，refresh-auto 写不进去（{redo}，它会装 /etc/tmpfiles.d/y700-refresh-hint.conf）")
+        if ra_up and hint is None:
+            bad.append(f"refresh-auto 还是不报视频帧率的旧版（{redo}）")
+        else:
+            if ra_up and hint == "null":
+                bad.append("refresh-auto 写不进内核的视频上限（journalctl --user -b -u y700-refresh-auto | grep 'video hint'）")
+            if ra_up and not cov:
+                bad.append(f"refresh-auto 是 11-21 以前的版本：wiliwili 铺满屏幕但不是当前窗口时（开机恢复的、上面盖着别的小窗口）不压 60（{redo}）")
+        if ra_up and not ("coveringWindow" in script and "skipTaskbar" in script):
+            bad.append(f"refresh-auto 的 KWin 脚本{'不在，守护收不到窗口报告' if not script else '是 11-21 以前的版本，wiliwili 不是当前窗口时不压 60'}（{redo}，它连脚本一起装）")
+        if cap != "0" and cap != hint:
+            bad.append(f"内核里留着视频上限 {cap} Hz，守护那边是 {hint or '没在跑'}：不摸屏时动的画面会被压在 {cap} Hz（echo 0 > {knob}）")
+        if bad:
+            say("WARN", "视频提示有问题：" + "；".join(bad) + "（linux/kernel-y23/NOTES.md）")
+        elif ra_up:
+            say("OK", "视频提示：不摸屏时内核跟着画面定刷新率，全屏视频由 refresh-auto 报帧率，wiliwili 铺满屏幕、放着不碰时 60（是不是当前窗口都算）"
+                      + (f"（现在的上限 {cap} Hz）" if cap != "0" else "（现在没有上限）"))
+    guard("视频提示", check_video_hint)
+
+    # kernel y24's 1063 (linux/kernel-y24/NOTES.md, 11-21): with the refresh policy on, the frame done watchdog waits as
+    # long as a 30 Hz frame takes, so y23's "frame done timeout" lines on slow frames are gone. A line on y24+ is either
+    # 1063 not doing its job or a real stuck frame: both worth a look. Before y24 the lines are known noise, not reported.
+    # y25 swaps 1063 for upstream's 0216, which also widens the commit-done wait: from y25 on "vblank timeout" lines count
+    # too (y24 still logs a couple at boot, known, not reported there)
+    def check_frame_done():
+        ky = re.search(r"-y(\d+)$", cur["kernel"])
+        if not ky or int(ky.group(1)) < 24:
+            return
+        rc, out, err = run_rc(["journalctl", "-k", "-b", "--no-pager", "-q", "-o", "cat", "-g", FDT_GREP])
+        if rc not in (0, 1) or (rc == 1 and err):
+            say("INFO", f"frame done 误报：查不了，journalctl 没答上来（{err or out or ('超时' if rc is None else rc)}）")
+            return
+        n = sum(FDT_LINE in l for l in out.splitlines())
+        if int(ky.group(1)) >= 25:
+            v = sum(VBT_LINE in l for l in out.splitlines())
+            days = max(1, -(-int(uptime_s()) // 86400))
+            allowed = VBT_DAY_LINES * days
+            if n or v > allowed:
+                say("WARN", f"frame done 误报：这次开机内核日志里有 {n} 行 frame done timeout、{v} 行 vblank timeout"
+                            f"（开机 {days} 天内 vblank 超过 {allowed} 行才算多，y25 之后平常约一天一对）。frame done 本该是 0，"
+                            "先看是不是真有一帧卡住（journalctl -k -b -o short-iso -g "
+                            f"'{FDT_GREP}' 看时间，那一刻屏幕是不是停住了），再对照 linux/kernel-y25/NOTES.md「换掉 1063 的理由」")
+            elif v:
+                say("OK", f"frame done 误报：这次开机内核日志里 0 行 frame done timeout、{v} 行 vblank timeout"
+                          f"（y25 的 0216 之后约一天一对，开机 {days} 天内超过 {allowed} 行才报）")
+            else:
+                say("OK", "frame done 误报：这次开机内核日志里 0 行 frame done timeout、0 行 vblank timeout（y25 的 0216）")
+            return
+        if n:
+            say("WARN", f"frame done 误报：这次开机内核日志里有 {n} 行 frame done timeout。y24 的 1063 本该去掉它们，"
+                        "先看是不是真有一帧卡住（journalctl -k -b -o short-iso -g 'frame done timeout' 看时间，"
+                        "那一刻屏幕是不是停住了），再对照 linux/kernel-y24/NOTES.md「1063 为什么是对的」")
+        else:
+            say("OK", "frame done 误报：这次开机内核日志里 0 行（y24 的 1063）")
+    guard("frame done 误报", check_frame_done)
+
+    # the Wi-Fi address (11-21, linux/kernel-y24/NOTES.md "Wi-Fi 地址"): the ath12k firmware makes up a new permanent
+    # address every boot, so a connection without a cloned address of its own showed the network a new device after
+    # every boot. NetworkManager's global default "stable" (linux/net/90-y700-wifi-stable-mac.conf) gives each one an
+    # address of its own; looked for in NM's merged config, so a file NM does not read (wrong section) is not enough
+    def check_wifi_mac():
+        rc, out, err = run_rc(["NetworkManager", "--print-config"])
+        if rc != 0:
+            say("INFO", f"Wi-Fi 地址：查不了，NetworkManager --print-config 没答上来（{err or out or ('超时' if rc is None else rc)}）")
+            return
+        sect, hit = "", False
+        for l in out.splitlines():
+            l = l.strip()
+            if l.startswith("["):
+                sect = l
+            elif sect.startswith("[connection") and l.replace(" ", "").startswith("wifi.cloned-mac-address="):
+                hit = l.replace(" ", "").split("=", 1)[1] == "stable"
+        if hit:
+            say("OK", "Wi-Fi 地址：没填克隆地址的连接用 NetworkManager 的 stable，每个网络一个固定地址")
+        else:
+            say("WARN", "Wi-Fi 地址：NetworkManager 没有全局默认 stable，没填克隆地址的 Wi-Fi 连接每次开机换一个地址，对方每次看到一台新设备"
+                        "（装 y700/linux/net/90-y700-wifi-stable-mac.conf 到 /etc/NetworkManager/conf.d/，再 nmcli general reload conf）")
+    guard("Wi-Fi 地址", check_wifi_mac)
+
+    # desktop icons out of sight (11-24, README「桌面图标跑到屏幕外」): the Folder View keeps each icon's cell per
+    # resolution (appletsrc [Containments][N][General] positions). An icon saved below the rows the screen holds gives the
+    # desktop a scrollbar down its right edge (seen as "a progress bar") and the icon is out of sight until scrolled to.
+    # Rows that fit: under the 28 px status bar 974 (landscape) / 1572 (portrait) logical px, cells about 130 tall at the
+    # icon size in use; seen 11-24: an icon in row 8 had the bar, moved to row 6 it went.
+    # shortcut: fixed row counts for scale 1.9 at today's icon size; recount DESK_ROWS if either changes
+    def check_desk_icons():
+        text = slurp(DESK_APPLETS)
+        if text is None:
+            return
+        try:
+            on_desk = set(os.listdir(DESK_DIR))
+        except OSError:
+            on_desk = set()
+        sect, live, off = "", 0, []
+        for line in text.splitlines():
+            if line.startswith("["):
+                sect = line
+                continue
+            if not (line.startswith("positions=") and sect.startswith("[Containments]") and sect.endswith("[General]")):
+                continue
+            try:
+                saved = json.loads(line[len("positions="):])
+            except ValueError:
+                continue
+            for res, (label, rows) in DESK_ROWS.items():
+                cells = saved.get(res) if isinstance(saved, dict) else None
+                cells = cells if isinstance(cells, list) else []
+                for i in range(2, len(cells) - 2, 3):          # [rows, per row, url, row, col, url, row, col, ...]
+                    name = str(cells[i]).split(":/", 1)[-1].lstrip("/")
+                    if name not in on_desk and urllib.parse.unquote(name) not in on_desk:
+                        continue                               # a file long gone keeps its cell but is not drawn
+                    live += 1
+                    if str(cells[i + 1]).isdigit() and int(cells[i + 1]) >= rows:
+                        off.append(f"{label}第 {cells[i + 1]} 行")
+        if off:
+            say("WARN", f"桌面图标：有 {len(off)} 个存在屏幕外（{'、'.join(off)}；从 0 数，横屏只放得下 0–6 行、竖屏 0–11 行），"
+                        "桌面右边会多一条滚动条：停 plasmashell、把它挪回屏幕内再起（README「桌面图标跑到屏幕外」）")
+        elif live:
+            say("OK", f"桌面图标：都在屏幕内（横竖屏共记了 {live} 个位置）")
+    guard("桌面图标", check_desk_icons)
+
     # our own ath12k build (linux/wifi/y700-ath12k.conf; 1041 station power save) tags itself with
     # MODULE_VERSION "y700-1041" -> /sys/module/ath12k/version when loaded (ath12k has no srcversion)
     ours = f"/usr/local/lib/modules/y700/{k}/ath12k.ko"
@@ -2742,10 +3508,11 @@ def main():
             bad.append("启动器的 LIVI_GST_PRELOAD 没带系统的 libwayland-client：LIVI 10 自带的 1.23 版先被找到，"
                        "Mesa 的 EGL 加载失败，iPhone 画面会黑（install-livi.sh）")
         if busy:
-            # the libraries mapped, not the variable: gst-host inherits LIVI_GST_PRELOAD from the launcher either way.
-            # 10.0.0's bundle has its own libwayland-client (1.23, through its RUNPATH): mapped instead of the system's,
-            # Mesa's libEGL_mesa does not load (wl_fixes_interface is 1.24's) and the GL chain stops, black (10-23)
-            gst = run(["pidof", "livi-gst-host"]).split()
+            # the libraries mapped, not the variable: the video process inherits LIVI_GST_PRELOAD from the launcher
+            # either way. 10.0.0's bundle has its own libwayland-client (1.23, through its RUNPATH): mapped instead of
+            # the system's, Mesa's libEGL_mesa does not load (wl_fixes_interface is 1.24's) and the GL chain stops,
+            # black (10-23)
+            gst = run(["pidof", *OUTPUT_PROCS]).split()
             maps = (read(f"/proc/{gst[0]}/maps", "") or "") if gst and gst[0].isdigit() else ""
             wl = {l.split()[-1] for l in maps.splitlines() if "/libwayland-client.so" in l}
             if maps and "y700-gst-colorimetry.so" not in maps:
@@ -2770,7 +3537,8 @@ def main():
                     return time.time() - os.path.getmtime(p)
                 except OSError:
                     return None
-            stamp, fage = age("/run/user/1000/y700-carplay-frames"), age("/home/user/.config/LIVI/log/gst-host.log")
+            ages = [a for a in map(age, OUTPUT_LOGS) if a is not None]     # the freshest: the other is a leftover
+            stamp, fage = age("/run/user/1000/y700-carplay-frames"), (min(ages) if ages else None)
             holder = run(["pgrep", "-f", "y700-carplay --while-frames"]).split()
             held = run(["ps", "-o", "etimes=", "-p", holder[0]]).strip() if holder and holder[0].isdigit() else ""
             # an Android phone sends no frame while its picture is still; its session on 5277 holds the panel too
@@ -2887,6 +3655,26 @@ def main():
             say("OK", "tailscaled 不扫端口（TS_PORTLIST=false）")
         else:
             say("WARN", f"tailscaled 的 TS_PORTLIST=false 没生效（进程 {pid}；systemctl daemon-reload && systemctl restart tailscaled，从局域网地址做）")
+    # tailscaled's journal rate limit (linux/power/tailscaled-lograte.conf, 11-13): journald reads it from the links systemd
+    # writes when the unit STARTS, so a drop-in that was only daemon-reloaded shows in `systemctl show` and limits nothing
+    ts_lr = "/etc/systemd/system/tailscaled.service.d/y700-lograte.conf"
+    if os.path.exists(ts_lr):
+        def check_ts_lograte():
+            with open(ts_lr) as f:
+                m = re.search(r"^LogRateLimitBurst=(\d+)\s*$", f.read(), re.M)
+            want = m.group(1) if m else None
+            try:
+                got = os.readlink("/run/systemd/units/log-rate-limit-burst:tailscaled.service")
+            except OSError:
+                got = None
+            if want and got == want:
+                say("OK", f"tailscaled 的日志限速在生效（每 10 分钟 {want} 行 × journald 的余量系数；没网时它每秒写 4 行）")
+            elif not want:
+                say("WARN", f"tailscaled 的日志限速：{ts_lr} 里没有 LogRateLimitBurst= 一行（照 linux/power/tailscaled-lograte.conf 重装）")
+            else:
+                say("WARN", f"tailscaled 的日志限速没生效（配置 {want}，journald 拿到的是 {got or '没有'}）：改完只 daemon-reload 不够，"
+                            "要重启它一次（systemd-run --on-active=2 systemctl restart tailscaled，VPN 断几秒）")
+        guard("tailscaled 日志限速", check_ts_lograte)
     if os.path.exists("/etc/systemd/system/tb323fu-helperd.service.d/y700-local.conf"):
         pid, _ = pid_env("tb323fu-helperd")
         exe = os.path.realpath(f"/proc/{pid}/exe") if pid else ""
@@ -2900,6 +3688,44 @@ def main():
             state = run(["systemctl", "--user", "is-active", "y700-screen-off-freeze.service"], user=True)
             (say("OK", "熄屏冻结服务在跑（Claude/Chrome 熄屏 60 s 后冻结）") if state == "active"
              else say("WARN", f"熄屏冻结服务是 {state}（journalctl --user -u y700-screen-off-freeze；停了会自动解冻）"))
+
+    # the screen's colour (README「屏幕配色」, 11-18): KWin keeps the picked ICC in kwinoutputconfig.json. A reset of that
+    # file or a lost ICC puts sRGB values straight onto the P3 panel again (too vivid, bluish white), without a word.
+    # The desktop icon (y700-color-cycle) switches through the trial schemes and back to 原样 on purpose: that keeps
+    # iccProfilePath while the source is sRGB, a reset empties it - so only the reset is a WARN, the icon's choices
+    # are an INFO. No ICC directory = never installed (or taken out, README's undo): no line
+    if os.path.isdir(COLOR_DIR):
+        def check_color():
+            fix = "y700-color-cycle 4 回到定稿的 D 深邃（README「屏幕配色」）"
+            try:
+                with open(KWIN_OUTPUTS) as f:
+                    cfg = json.load(f)
+            except (OSError, ValueError) as e:
+                say("WARN", f"屏幕配色：读不了 {KWIN_OUTPUTS}（{e}）")
+                return
+            dsi = next((o for e in (cfg if isinstance(cfg, list) else []) if isinstance(e, dict) and e.get("name") == "outputs"
+                        for o in e.get("data", []) if isinstance(o, dict) and o.get("connectorName") == "DSI-1"), None)
+            if dsi is None:
+                say("WARN", f"屏幕配色：{KWIN_OUTPUTS} 里没有内屏 DSI-1，KWin 的显示配置像是重建过，屏幕可能回到了没调色的样子：{fix}")
+                return
+            src, path = dsi.get("colorProfileSource"), dsi.get("iccProfilePath") or ""
+            if src != "ICC":
+                if path:
+                    say("INFO", f"屏幕配色现在是「原样」（不调色：偏艳、白偏蓝），是桌面「屏幕配色」图标切的；{fix}")
+                else:
+                    say("WARN", f"屏幕配色丢了：内屏是 {src}、没有 ICC，KWin 的显示配置像是被重置了，屏幕回到偏艳、白偏蓝的样子：{fix}")
+                return
+            h = file_hash(path)
+            if h is None:
+                say("WARN", f"屏幕配色：KWin 用的 ICC {path} 读不到了，屏幕回到没调色的样子"
+                            f"（照 README「屏幕配色」的试用装法重装 ICC，再 {fix}）")
+            elif h == COLOR_FINAL:
+                say("OK", f"屏幕配色是定稿的 D 深邃（{path}）")
+            elif h in COLOR_ICC:
+                say("INFO", f"屏幕配色现在是试用的「{COLOR_ICC[h]}」，是桌面「屏幕配色」图标切的；{fix}")
+            else:
+                say("WARN", f"屏幕配色：KWin 用的 {path}（sha {h}）不是 mkicc.py 生成的那几个，被改过或换了：{fix}")
+        guard("屏幕配色", check_color)
 
     layout = run(["gsettings", "get", "org.gnome.desktop.wm.preferences", "button-layout"], user=True)
     if "minimize" in layout:

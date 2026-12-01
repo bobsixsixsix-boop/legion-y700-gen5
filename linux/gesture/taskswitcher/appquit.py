@@ -13,6 +13,11 @@
 #   started from it), autostart units, LIVI (its launcher must tear the hotspot down itself)
 #   any of these units, or one with a window or a kept one, holding a game (SteamAppId, linux/games/steam-game-kill.sh)
 # Steam is asked to quit itself (steam-arm64 -shutdown, as linux/games/tests/steam-tri.sh), never stopped.
+# y700-appquit menu-PID[_WINPID...] (11-15): asked for by name, from the 「退出」 of a status bar icon's menu
+# (linux/dock/y700-shellbar src/background.cpp; PID is the app's, the WINPIDs every window's): the app goes even
+# with a window of its own still up, and Telegram and a terminal are not kept (they were asked for); autostart
+# units, LIVI, a game and the units of other windows are left alone as above.
+# y700-appquit --plan ...: only print what it would do (the menu asks as it opens, to say 「有游戏在跑」 in place).
 # Tests: linux/gesture/tests/test-appquit.py (sets PROC to a fake /proc).
 import os
 import re
@@ -21,6 +26,7 @@ import sys
 
 PROC = "/proc"
 KEEP = re.compile(r"telegram|konsole|livi|@autostart\.service$", re.I)
+KEEP_MENU = re.compile(r"livi|@autostart\.service$", re.I)     # menu-: asked for by name
 APP = re.compile(r"/app\.slice/(app-[^/\n]+\.(?:scope|service))(?:/|$)", re.M)
 GAME = re.compile(r"(?:^|\0)Steam(?:App|Game)Id=[1-9]")
 
@@ -38,14 +44,15 @@ def unit(pid):
     return m.group(1) if m else None
 
 
-def plan(pid, wins):
-    """(log line, commands to run) for the swiped window's PID and the WINS still there"""
+def plan(pid, wins, menu=False):
+    """(log line, commands to run) for the swiped window's PID and the WINS still there; menu: asked for by name"""
+    keep = KEEP_MENU if menu else KEEP
     u = unit(pid)
     if not u:
         return f"{pid}: gone or not in an app unit, nothing to do", []
-    if KEEP.search(u):
+    if keep.search(u):
         return f"{pid}: {u} is kept running", []
-    with_window = {unit(w) for w in wins}
+    with_window = {unit(w) for w in wins} - ({u} if menu else set())
     if u in with_window:
         return f"{pid}: {u} still has a window", []
     units, kids = {}, {}
@@ -63,7 +70,7 @@ def plan(pid, wins):
     # a game anywhere near, its unit with a window or not, kept or not: Steam's "never while a game of it runs"
     if any(GAME.search(read(p, "environ")) for p, x in units.items() if x in near):
         return f"{pid}: a game runs in {' '.join(sorted(near))}, nothing to do", []
-    family = [u] + sorted(x for x in near - {u} if x not in with_window and not KEEP.search(x))
+    family = [u] + sorted(x for x in near - {u} if x not in with_window and not keep.search(x))
     members = [p for p, x in units.items() if x in family]
     if any(read(p, "comm").strip() == "steam" for p in members):
         return f"{pid}: {u} is Steam: steam-arm64 -shutdown", [[os.path.expanduser("~/.local/bin/steam-arm64"), "-shutdown"]]
@@ -72,12 +79,18 @@ def plan(pid, wins):
 
 
 def main():
-    if len(sys.argv) != 2 or not re.fullmatch(r"[0-9]+(?:_[0-9]+)*", sys.argv[1]):
-        print("usage: y700-appquit PID[_WINPID...]", file=sys.stderr)
+    args = sys.argv[1:]
+    dry = args[:1] == ["--plan"]
+    args = args[1:] if dry else args
+    m = re.fullmatch(r"(menu-)?([0-9]+(?:_[0-9]+)*)", args[0]) if len(args) == 1 else None
+    if not m:
+        print("usage: y700-appquit [--plan] [menu-]PID[_WINPID...]", file=sys.stderr)
         return 2
-    pid, *wins = map(int, sys.argv[1].split("_"))
-    line, cmds = plan(pid, wins)
+    pid, *wins = map(int, m.group(2).split("_"))
+    line, cmds = plan(pid, wins, menu=bool(m.group(1)))
     print("y700-appquit:", line, flush=True)
+    if dry:
+        return 0
     rc = 0
     for c in cmds:
         try:

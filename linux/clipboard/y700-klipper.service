@@ -1,0 +1,12 @@
+[Unit]
+Description=y700: Plasma's clipboard manager (Klipper) without a panel: copies outlive the app, keyboard clipboard page
+PartOf=graphical-session.target
+After=graphical-session.target plasma-kwin_wayland.service
+
+[Service]
+ExecStart=/usr/local/libexec/y700-klipper
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=graphical-session.target

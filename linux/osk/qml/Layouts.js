@@ -90,7 +90,10 @@ function floatRows(zh, ja) { // pad_pinyin_26_float, canvas 364 x 210: key 30, p
 
 function portRows(zh, ja) { // pad_pinyin_26_normal (portrait), canvas 640 x 206: key 56 (cell 64), wide keys 84 (cell 92)
     var L = [], i, s;
-    s = 'qwertyuiop'; for (i = 0; i < 10; i++) put(L, { k: s[i], t: 'char' }, 8 + 64 * i, 56, 0);
+    // keys sit centred in their cells and each row's cells are centred on the canvas: ten 64 cells fill all 640, so
+    // q starts at 4 (as asdfghjkl's 32 + 4, and the 632 of cells in rows 2-3 starting at 4 + 4). Was 8 until 11-20:
+    // p touched the right edge. The lock screen's keyboard (linux/lockscreen) has used 4 since 11-18.
+    s = 'qwertyuiop'; for (i = 0; i < 10; i++) put(L, { k: s[i], t: 'char' }, 4 + 64 * i, 56, 0);
     s = 'asdfghjkl'; for (i = 0; i < 9; i++) put(L, { k: s[i], t: 'char' }, 36 + 64 * i, 56, 1);
     put(L, sepKey(zh, ja), 8, 84, 2, true);
     s = 'zxcvbnm'; for (i = 0; i < 7; i++) put(L, { k: s[i], t: 'char' }, 100 + 64 * i, 56, 2);

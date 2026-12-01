@@ -13,8 +13,9 @@
 # running until a re-login. A new folder per install is a new URL, loaded by unload + reconfigure.
 # --remove undoes all of it (the windows it holds stay where they are, as plain windows).
 # ts-bed (linux/gesture/tests/ts-scenarios/split.sh) takes y700-split/ as it is (no BuildId: contents/ui/Split.qml).
+DU=$(getent passwd 1000 | cut -d: -f1); DH=$(getent passwd 1000 | cut -d: -f6)   # the desktop user
 set -e
-HERE=$(cd "$(dirname "$0")" && pwd); SRC=$HERE/y700-split; U=user; H=/home/$U; DST=$H/.local/share/kwin/scripts/y700-split
+HERE=$(cd "$(dirname "$0")" && pwd); SRC=$HERE/y700-split; U=$DU; H=$DH; DST=$H/.local/share/kwin/scripts/y700-split
 RUN="sudo -u $U env XDG_RUNTIME_DIR=/run/user/1000 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus"
 since=$(date '+%Y-%m-%d %H:%M:%S')
 # unload first: loadScript refuses a name that is loaded, so reconfigure would keep the old build

@@ -1,0 +1,9 @@
+[Unit]
+Description=y700: centered floating performance pill for KDE Desktop Mode (y700-shellbar --hud-pill)
+PartOf=y700-hud-overlay.service graphical-session.target
+After=y700-hud-overlay.service
+
+[Service]
+ExecStart=/usr/local/bin/y700-shellbar --hud-pill
+Restart=on-failure
+RestartSec=2

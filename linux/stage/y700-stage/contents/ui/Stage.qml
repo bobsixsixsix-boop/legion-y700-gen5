@@ -42,14 +42,15 @@ Item {
     readonly property var cDim: [0.28, 0.4, 0.2, 1, 1, 1]
     readonly property var cMenuIn: [0.37, 0.75, 0.46, 1, 1, 1]
     readonly property var cMenuOut: [0.3, 0, 0.5, 1, 1, 1]
-    readonly property bool reduced: Kirigami.Units.longDuration < 1
+    readonly property var cEaseOut: [0.23, 1, 0.32, 1, 1, 1]
+    readonly property bool reduced: Kirigami.Units.longDuration <= 1
     // every duration follows the system's animation speed (Kirigami's longDuration: 200 ms at 1x, read in
     // ts-bed 11-08): reduced motion = 0 = instant. DebugSpeed (ts-bed, which has no KDE platform theme for
     // Kirigami to follow): a fixed factor, to photograph a flight slowed down
     readonly property real k: Number(KWin.readConfig("DebugSpeed", 0)) || Kirigami.Units.longDuration / 200
     // flight(): how long the shellbar holds the dock (holdDock). An int property: a plain JS number goes out over
     // D-Bus as a double, and the shellbar's holdDock(int) never heard it (sb-bed 11-09)
-    readonly property int holdMs: Math.round(50 + 500 * k + 400)
+    readonly property int holdMs: Math.round(16 + 260 * k + 400)
     // Debug=true (ts-bed only): one "state" line per change, with window captions, which may be private
     readonly property bool debug: String(KWin.readConfig("Debug", false)) === "true"
 
@@ -120,8 +121,10 @@ Item {
     }
     function blocker(w) {   // up while it is: the column would cover it (KWin draws internal windows over all)
         const c = String(w.resourceClass)
-        return !w.minimized && (w.inputMethod || c === "y700-osk" || c === "y700-control-center"
-            || (c === "y700-shellbar" && w.frameGeometry.height > 200 && overStage(w)))   // the app grid
+        // Exclude notification banners (680x480 overlay) so notifications never hide the stage strip.
+        const shellBlocker = c === "y700-shellbar" && w.frameGeometry.height > 200
+            && w.frameGeometry.width > 720 && String(w.caption) !== "y700-banners" && overStage(w)
+        return !w.minimized && (w.inputMethod || c === "y700-osk" || c === "y700-control-center" || shellBlocker)
     }
     // stacked over the stage's windows: the shellbar's app grid (Top layer), not its backdrop for us (Bottom layer,
     // as big; 11-09 it counted as a blocker and hid the column the moment it came up). KWin stacks by layer
@@ -390,6 +393,7 @@ Item {
         else changed("on")
     }
     function restore(w, e) {
+        if (!live(w)) return
         quiet++
         if (e.max) w.setMaximize(true, true)
         else { w.setMaximize(false, false); w.frameGeometry = e.g }
@@ -581,8 +585,11 @@ Item {
         }
         // a window still up where its copy starts: the copies' first frame over it, then it goes down (flyHold);
         // the copies already in the air just go on
-        if (flyHide.some(w => early.indexOf(w) < 0)) flyHold.restart()
-        else flyAnim.restart()
+        if (!reduced && flyHide.some(w => early.indexOf(w) < 0)) flyHold.restart()
+        else {
+            if (reduced && flyHide.length) { quiet++; flyHide.forEach(w => { if (live(w)) w.minimized = true }); quiet-- }
+            flyAnim.restart()
+        }
     }
     // the next thing while a flight is under way (a tap, a drag, a drop, a new window, one activated elsewhere):
     // its state applied now, its copies left where they are for the next flight to take on from there (carry).
@@ -668,17 +675,19 @@ Item {
             const g = groupById(gid)
             if (!g || groups.indexOf(g) < 0) return
             menuGroup = null
+            ghostSnap.stop(); ghostItem.snapGroup = null
             dragPress = Qt.point(area.x + press.x, area.y + press.y)
             dragOrigin = Qt.point(area.x + origin.x, area.y + origin.y)
             dragPos = Qt.point(area.x + p.x, area.y + p.y)
             dragGroup = g
+            hapticCall.call()
         })
     }
     function dragMove(gid, p) { if (dragGroup) dragPos = Qt.point(area.x + p.x, area.y + p.y) }
     // where a card let go at p would land: the preview's rect and words, the windows it would push or replace
     function dropAim(g, p) {
         const s = stageRect()
-        if (!g || p.x <= s.x - 8 || p.y <= area.y) return null
+        if (!g || !g.wins.length || p.x <= s.x - 8 || p.y <= area.y) return null
         const name = w => appName(w.caption)
         if (!staged) return { rect: s, dim: [], label: "打开 " + name(g.wins[0]), icons: g.wins, side: -1 }
         if (g.wins.length > 1) return { rect: s, dim: staged.wins.slice(), label: "换上这一组", icons: g.wins, side: -1 }
@@ -688,13 +697,21 @@ Item {
         return { rect: slot(side, 2), dim: [staged.wins[side]], label: "换下 " + name(staged.wins[side]), icons: g.wins, side: side }
     }
     function dragEnd(gid) {
-        const g = dragGroup, p = dragPos, at = ghostAt
+        const g = dragGroup, p = dragPos, at = ghostAt, orig = dragOrigin
         dragGroup = null
         dropFade.restart()
         if (!on || !g) return
         retake(() => {   // the aim after a flight under way has its state applied (dragStart's own, a new window)
             const a = groups.indexOf(g) >= 0 ? dropAim(g, p) : null
-            if (!a) return
+            if (!a) {
+                if (!reduced && groups.indexOf(g) >= 0) {
+                    ghostItem.snapFrom = at
+                    ghostItem.snapTo = orig
+                    ghostItem.snapGroup = g
+                    ghostSnap.restart()
+                }
+                return
+            }
             const from = g.wins.map((w, j) => sub(at.x, at.y, j, g.wins.length))
             if (a.side < 0) { swap(g, from, "drop", true); return }
             // one window onto the stage: the pair, on the side it was let go; a full stage gives up that side's window
@@ -733,12 +750,14 @@ Item {
     function openMenu(gid, pt) {
         const g = groupById(gid)
         if (!on || !g || dragGroup) return
+        hapticCall.call()
         menuItems = g.wins.length > 1 ? [["split", "拆开", "view-split-left-right"], ["sep"], ["close", "关闭", "window-close"]]
             : [["close", "关闭", "window-close"]]
         menuY = Math.max(8, Math.min(pt.y, area.height - 8 - (g.wins.length > 1 ? 112 : 60)))
         menuGroup = g
     }
     function menuDo(k) {
+        hapticCall.call()
         const g = menuGroup
         menuGroup = null
         if (!g || groups.indexOf(g) < 0) return
@@ -751,8 +770,15 @@ Item {
         } else g.wins.slice().forEach(w => w.closeWindow())
     }
     onMenuGroupChanged: {
-        if (menuGroup) { menuOut.stop(); box.scale = 0.3; box.opacity = 0; menuIn.restart() }
-        else if (box.opacity > 0) { menuIn.stop(); menuOut.restart() }
+        if (menuGroup) {
+            menuOut.stop()
+            if (reduced) { box.scale = 1; box.opacity = 1; return }
+            box.scale = 0.92; box.opacity = 0; menuIn.restart()
+        } else if (box.opacity > 0) {
+            menuIn.stop()
+            if (reduced) { box.opacity = 0; return }
+            menuOut.restart()
+        }
     }
 
     Component.onCompleted: {
@@ -782,6 +808,7 @@ Item {
                 g.wins = g.wins.filter(x => x !== w)
                 if (g.focus === w) g.focus = g.wins[0] || null
                 if (!g.wins.length) {
+                    if (root.dragGroup === g) { root.dragGroup = null; dropFade.restart() }
                     root.groups = root.groups.filter(x => x !== g)
                     if (root.staged === g) root.staged = null
                 } else if (g === root.staged) root.place(g)
@@ -827,6 +854,10 @@ Item {
         service: "org.kde.KWin"; path: "/Effects"; dbusInterface: "org.kde.kwin.Effects"; method: "loadEffect"
         arguments: ["y700_stagecorners"]
     }
+    K.DBusCall {
+        id: hapticCall
+        service: "fyi.y700.ControlCenter"; path: "/ControlCenter"; dbusInterface: "fyi.y700.ControlCenter"; method: "haptic"
+    }
 
     Timer { id: burst; interval: 300; property var g: null; onTriggered: root.settle(g) }
     Timer { id: stripTimer; interval: 100; onTriggered: root.updateStrip() }
@@ -837,7 +868,7 @@ Item {
         onTriggered: { if (root.on) { root.place(root.staged); root.updateStrip(); root.corners(); root.dump("relayout") } }
     }
     Timer {   // the overlay's first frame (copies over the windows they stand for) is up: those go down, fly
-        id: flyHold; interval: 50
+        id: flyHold; interval: 16
         onTriggered: {
             root.quiet++
             root.flyHide.forEach(w => { if (root.live(w)) w.minimized = true })
@@ -845,25 +876,22 @@ Item {
             flyAnim.restart()
         }
     }
-    Timer { id: flyPark; interval: 60 }   // the landed windows draw once before the overlay goes
-    Timer { id: dropFade; interval: 300 * root.k }   // the drop target fades out before the overlay goes
+    Timer { id: flyPark; interval: 20 }   // the landed windows draw once before the overlay goes
+    Timer { id: dropFade; interval: 260 * root.k }   // the drop target fades out before the overlay goes
     NumberAnimation {
-        id: flyAnim; target: fly; property: "p"; from: 0; to: 1; duration: 500 * root.k
+        id: flyAnim; target: fly; property: "p"; from: 0; to: 1; duration: 260 * root.k
         easing.type: Easing.BezierSpline; easing.bezierCurve: root.cMain
         onFinished: root.land()
     }
-    SequentialAnimation {   // the menu from its top-left corner: 0.3 -> 1.02 -> 1
+    ParallelAnimation {   // the menu from its top-left corner: subtle 0.92 scale with crisp ease-out
         id: menuIn
-        ParallelAnimation {
-            NumberAnimation { target: box; property: "scale"; to: 1.02; duration: 250 * root.k; easing.type: Easing.BezierSpline; easing.bezierCurve: root.cMenuIn }
-            NumberAnimation { target: box; property: "opacity"; to: 1; duration: 250 * root.k; easing.type: Easing.BezierSpline; easing.bezierCurve: root.cStd }
-        }
-        NumberAnimation { target: box; property: "scale"; to: 1; duration: 150 * root.k; easing.type: Easing.BezierSpline; easing.bezierCurve: root.cStd }
+        NumberAnimation { target: box; property: "scale"; to: 1; duration: 180 * root.k; easing.type: Easing.BezierSpline; easing.bezierCurve: root.cEaseOut }
+        NumberAnimation { target: box; property: "opacity"; to: 1; duration: 150 * root.k; easing.type: Easing.OutCubic }
     }
     ParallelAnimation {
         id: menuOut
-        NumberAnimation { target: box; property: "scale"; to: 0.3; duration: 200 * root.k; easing.type: Easing.BezierSpline; easing.bezierCurve: root.cMenuOut }
-        NumberAnimation { target: box; property: "opacity"; to: 0; duration: 200 * root.k; easing.type: Easing.BezierSpline; easing.bezierCurve: root.cMenuOut }
+        NumberAnimation { target: box; property: "scale"; to: 0.92; duration: 140 * root.k; easing.type: Easing.BezierSpline; easing.bezierCurve: root.cEaseOut }
+        NumberAnimation { target: box; property: "opacity"; to: 0; duration: 140 * root.k; easing.type: Easing.OutCubic }
     }
 
     ListModel { id: cardModel }
@@ -893,18 +921,19 @@ Item {
                 x: root.cardX; width: root.cardW
                 height: contentHeight
                 y: root.midY() - root.area.y - contentHeight / 2
-                Behavior on y { NumberAnimation { duration: 350 * root.k; easing.type: Easing.BezierSpline; easing.bezierCurve: root.cReord } }
+                Behavior on y { NumberAnimation { duration: 220 * root.k; easing.type: Easing.BezierSpline; easing.bezierCurve: root.cReord } }
                 interactive: false
                 spacing: root.cardGap
                 model: cardModel
                 delegate: Card { stage: root }
-                displaced: Transition { NumberAnimation { properties: "y"; duration: 350 * root.k; easing.type: Easing.BezierSpline; easing.bezierCurve: root.cReord } }
-                move: Transition { NumberAnimation { properties: "y"; duration: 350 * root.k; easing.type: Easing.BezierSpline; easing.bezierCurve: root.cReord } }
-                remove: Transition {   // a card leaving (its group closed, or gone to the stage): scale and opacity to 0
+                displaced: Transition { NumberAnimation { properties: "y"; duration: 220 * root.k; easing.type: Easing.BezierSpline; easing.bezierCurve: root.cReord } }
+                move: Transition { NumberAnimation { properties: "y"; duration: 220 * root.k; easing.type: Easing.BezierSpline; easing.bezierCurve: root.cReord } }
+                remove: Transition {   // a card leaving (its group closed, or gone to the stage): subtle shrink + fade
                     // and no more taps: it still lies under the card that comes in its place, and both TapHandlers
                     // fired (passive grabs), so a quick second tap there switched and switched back (11-10)
                     PropertyAction { property: "enabled"; value: false }
-                    NumberAnimation { properties: "scale,opacity"; to: 0; duration: 400 * root.k; easing.type: Easing.BezierSpline; easing.bezierCurve: root.cStd }
+                    NumberAnimation { property: "scale"; to: 0.92; duration: 200 * root.k; easing.type: Easing.BezierSpline; easing.bezierCurve: root.cEaseOut }
+                    NumberAnimation { property: "opacity"; to: 0; duration: 200 * root.k; easing.type: Easing.OutCubic }
                 }
             }
         }
@@ -923,7 +952,7 @@ Item {
         visible: false      // shown by Component.onCompleted, in stacking order
         property bool outputOnly: true
         property real p: 0
-        x: root.flying || root.dragGroup || flyPark.running || dropFade.running ? root.area.x : -32000
+        x: root.flying || root.dragGroup || flyPark.running || dropFade.running || ghostSnap.running ? root.area.x : -32000
         y: root.area.y
         width: Math.max(1, root.area.width)
         height: Math.max(1, root.area.height)
@@ -984,7 +1013,13 @@ Item {
         }
         Connections {
             target: root
-            function onAimChanged() { if (root.aim) { pv.at = root.aim.rect; pv.icons = root.aim.icons; pv.label = root.aim.label } }
+            property string lastAimKey: ""
+            function onAimChanged() {
+                const key = root.aim ? (root.aim.side + ":" + root.aim.label) : ""
+                if (key !== lastAimKey && key !== "") hapticCall.call()
+                lastAimKey = key
+                if (root.aim) { pv.at = root.aim.rect; pv.icons = root.aim.icons; pv.label = root.aim.label }
+            }
         }
         // flying copies: drawn W x H (the larger end, so their layers are allocated once) and taken to where
         // they are by a perspective matrix; rounded and shadowed in their own coordinates
@@ -1025,18 +1060,36 @@ Item {
                 source: modelData.icon
             }
         }
-        // the dragged card: a flat copy that keeps where the finger took it
+        // the dragged card: a flat copy that lifts under the finger and springs back on cancelled drop
         Item {
-            visible: !!root.dragGroup
-            x: root.ghostAt.x - root.area.x
-            y: root.ghostAt.y - root.area.y
+            id: ghostItem
+            property var snapGroup: null
+            property point snapFrom: Qt.point(0, 0)
+            property point snapTo: Qt.point(0, 0)
+            property real snapP: 1
+            readonly property var activeGroup: root.dragGroup || snapGroup
+            readonly property point curPos: root.dragGroup ? root.ghostAt
+                : Qt.point(snapFrom.x + (snapTo.x - snapFrom.x) * snapP, snapFrom.y + (snapTo.y - snapFrom.y) * snapP)
+            visible: !!activeGroup
+            width: root.cardW
+            height: activeGroup ? root.cardH(activeGroup.wins.length) : 1
+            x: curPos.x - root.area.x
+            y: curPos.y - root.area.y
+            scale: root.dragGroup ? 1.04 : 0.97
+            Behavior on scale { enabled: !root.reduced; NumberAnimation { duration: 150 * root.k; easing.type: Easing.OutCubic } }
+            NumberAnimation {
+                id: ghostSnap
+                target: ghostItem; property: "snapP"; from: 0; to: 1
+                duration: 200 * root.k; easing.type: Easing.BezierSpline; easing.bezierCurve: root.cEaseOut
+                onFinished: ghostItem.snapGroup = null
+            }
             Repeater {
-                model: root.dragGroup ? root.dragGroup.wins : []
+                model: ghostItem.activeGroup ? ghostItem.activeGroup.wins : []
                 Item {
                     id: ghostCopy
                     required property var modelData
                     required property int index
-                    readonly property rect r: root.sub(0, 0, index, root.dragGroup ? root.dragGroup.wins.length : 1)
+                    readonly property rect r: root.sub(0, 0, index, ghostItem.activeGroup ? ghostItem.activeGroup.wins.length : 1)
                     x: r.x; y: r.y; width: r.width; height: r.height
                     Kirigami.ShadowedRectangle {
                         anchors.fill: parent
@@ -1082,7 +1135,7 @@ Item {
             shadow.yOffset: 6
             shadow.color: Qt.rgba(0, 0, 0, 0.39)
             transformOrigin: Item.TopLeft
-            scale: 0.3; opacity: 0      // menuIn / menuOut
+            scale: 0.92; opacity: 0      // menuIn / menuOut
             visible: opacity > 0.005
             Column {
                 id: rows
@@ -1096,7 +1149,9 @@ Item {
                         width: rows.width; height: sep ? 4 : 48
                         Rectangle { visible: row.sep; anchors.fill: parent; color: Qt.rgba(1, 1, 1, 0.05) }
                         Rectangle {
-                            visible: ma.pressed
+                            opacity: ma.pressed ? 1 : 0
+                            visible: opacity > 0.005
+                            Behavior on opacity { enabled: !root.reduced; NumberAnimation { duration: 110 * root.k; easing.type: Easing.OutCubic } }
                             x: 6; width: parent.width - 12; height: parent.height; radius: 12
                             color: Qt.rgba(1, 1, 1, 0.15)
                         }

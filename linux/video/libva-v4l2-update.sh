@@ -95,14 +95,15 @@ set -euo pipefail
 [ $# -eq 1 ] || { sed -n '2,/^#      LIBVA_LOCAL_PATCHES=/p' "$0"; exit 2; }
 T=$1
 unset LIBVA_DRIVER_NAME LIBVA_DRIVERS_PATH
-S=/usr/local/src/libva-v4l2; SO=/usr/local/lib/aarch64-linux-gnu/dri/v4l2_drv_video.so
+S=/usr/local/src/libva-v4l2; SO_DIR=/usr/local/lib/aarch64-linux-gnu/dri
+SO=$(readlink -f "$SO_DIR/msm_drv_video.so" 2>/dev/null || echo "$SO_DIR/v4l2_drv_video.so")
 MARK=/root/libva-v4l2.installed; VC=/root/vaapi-check.sh; VH=/root/vp9-hidden-check.sh; DEV=/dev/dri/renderD128
 LP=${LIBVA_LOCAL_PATCHES-/root/libva-v4l2-patches}
 ORIGIN=https://github.com/radxa-pkg/qcom-va-driver.git
 AV1_CASES="720p8 1080p8-lookahead tiles8 1080p10"
 stamp=$(date +%Y%m%d-%H%M%S); W=/tmp/libva-test-$stamp
 U=(runuser -u user -- env XDG_RUNTIME_DIR=/run/user/1000)
-B=(LIBVA_DRIVER_NAME=v4l2 LIBVA_DRIVERS_PATH=$S/build)    # env selecting the uninstalled build
+B=(LIBVA_DRIVER_NAME=v4l2 LIBVA_DRIVERS_PATH=$S/build)    # updated in step 2 to qcom when build/qcom_drv_video.so is built
 phase=check; old=; BAK=
 finish() {
 	local rc=$?
@@ -307,11 +308,18 @@ print(" ".join("%s=%s" % (k, o[k]) for k in ("buildtype", "gpu_copy", "cdsp_vpp"
 echo "options: $opts"
 nice -n 10 ninja -C build >$W/ninja.log 2>&1 || { tail -30 $W/ninja.log; echo "FAIL  build"; exit 1; }
 tail -1 $W/ninja.log
-[ -f build/v4l2_drv_video.so ] && [ ! -L build/v4l2_drv_video.so ] \
-	|| { ls -la build/*_drv_video.so 2>/dev/null || true; echo "FAIL  build/v4l2_drv_video.so is not a real file (the tree installs the driver under another name: pin a v1.1.x commit or adapt this script)"; exit 1; }
-ldd build/v4l2_drv_video.so >$W/ldd-build.log
-grep -q libEGL $W/ldd-build.log || { echo "FAIL  build/v4l2_drv_video.so does not link libEGL (GPU copy compiled out)"; exit 1; }
-echo "PASS  build links libEGL"
+if [ -f build/qcom_drv_video.so ] && [ ! -L build/qcom_drv_video.so ]; then
+	DRV_NAME=qcom; BUILD_SO=build/qcom_drv_video.so; B=(LIBVA_DRIVER_NAME=qcom LIBVA_DRIVERS_PATH=$S/build)
+elif [ -f build/v4l2_drv_video.so ] && [ ! -L build/v4l2_drv_video.so ]; then
+	DRV_NAME=v4l2; BUILD_SO=build/v4l2_drv_video.so; B=(LIBVA_DRIVER_NAME=v4l2 LIBVA_DRIVERS_PATH=$S/build)
+else
+	ls -la build/*_drv_video.so 2>/dev/null || true
+	echo "FAIL  neither build/qcom_drv_video.so nor build/v4l2_drv_video.so is a real file"
+	exit 1
+fi
+ldd "$BUILD_SO" >$W/ldd-build.log
+grep -q libEGL $W/ldd-build.log || { echo "FAIL  $BUILD_SO does not link libEGL (GPU copy compiled out)"; exit 1; }
+echo "PASS  build ($BUILD_SO) links libEGL"
 # upstream's host tests (v1.1: test() targets, build_by_default false, no hardware)
 meson test -C build --list >$W/meson-test-list.log 2>&1 || true
 if grep -q . $W/meson-test-list.log && ! grep -qi 'no tests defined' $W/meson-test-list.log; then
@@ -320,7 +328,7 @@ if grep -q . $W/meson-test-list.log && ! grep -qi 'no tests defined' $W/meson-te
 	else tail -30 $W/meson-test.log; echo "FAIL  meson test (log $W/meson-test.log)"; exit 1; fi
 else echo "      meson test: the tree registers no test"; fi
 # validation mode: the target is what is installed (marker commit = HEAD, marker sha256 = installed file = this build)
-built=$(sha256sum build/v4l2_drv_video.so | cut -d' ' -f1); already=0
+built=$(sha256sum "$BUILD_SO" | cut -d' ' -f1); already=0
 if [ -r $MARK ] && [ "$(cut -d' ' -f1 $MARK)" = "$(git rev-parse HEAD)" ] && [ "$(cut -d' ' -f2 $MARK)" = "$built" ] \
 	&& [ "$cur" = "$built" ]; then
 	already=1; echo "target $(git rev-parse --short HEAD) is already installed (sha256 ${built:0:16}... per $MARK): validation run, nothing will be installed"
@@ -447,14 +455,19 @@ if [ $already = 1 ]; then
 fi
 
 # ---- 4. install
-BAK=/root/v4l2_drv_video.so.bak-$stamp-$prev
-cp -a $SO $BAK
+BAK=/root/$(basename "$SO").bak-$stamp-$prev
+cp -a "$SO" "$BAK"
 phase=installed
+# Transitioning from legacy v4l2_drv_video.so (regular file) to qcom_drv_video.so + v4l2_drv_video.so symlink
+if [ "$DRV_NAME" = qcom ] && [ -f "$SO_DIR/v4l2_drv_video.so" ] && [ ! -L "$SO_DIR/v4l2_drv_video.so" ]; then
+	rm -f "$SO_DIR/v4l2_drv_video.so"
+fi
 ninja -C build install >$W/install.log 2>&1 || { tail -20 $W/install.log; echo "FAIL  ninja install"; exit 1; }
-ls -la $SO /usr/lib/aarch64-linux-gnu/dri/msm_drv_video.so
+NEW_SO=$(readlink -f "$SO_DIR/msm_drv_video.so")
+ls -la "$SO_DIR"/*_drv_video.so /usr/lib/aarch64-linux-gnu/dri/msm_drv_video.so
 echo "backup of the previous driver ($prev): $BAK"
-echo "$(git rev-parse HEAD) $(sha256sum $SO | cut -d' ' -f1) $stamp $opts upstream=$up local=$nlp noshow=$mode" >$MARK
-ldd $SO >$W/ldd-installed.log
+echo "$(git rev-parse HEAD) $(sha256sum "$NEW_SO" | cut -d' ' -f1) $stamp $opts upstream=$up local=$nlp noshow=$mode" >$MARK
+ldd "$NEW_SO" >$W/ldd-installed.log
 grep -q libEGL $W/ldd-installed.log || { echo "FAIL  installed driver does not link libEGL"; exit 1; }
 "${U[@]}" vainfo --display drm --device $DEV 2>&1 | grep 'Driver version' || true
 profiles >$W/vainfo-after.txt

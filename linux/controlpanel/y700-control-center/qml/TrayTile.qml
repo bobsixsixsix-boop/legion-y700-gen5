@@ -1,13 +1,15 @@
 // One background app in the curtain's 「后台应用」: a StatusNotifierItem (src/tray.h), the icon that sat in the Plasma
 // tray before phase 3. Icon 32 over a short label, 104 x 84 (the approved mockup, design/y700-dock-mockup.html .titem).
-// Tap = open the app (the item's Activate), long press = its own menu. Press: scale 0.96 in 160 ms + a haptic tick,
+// Tap = open the app (the item's Activate), long press = its own menu. Press: scale 0.97 (Press.qml) + a haptic tick,
 // as Tile. No icon (or one that does not load): the label's first character in a disc. NeedsAttention: an accent dot.
 // Also the section's last tile when there are more apps than whole rows: `glyph` ("+3") in the disc, a tap opens
 // the list of all of them.
 import QtQuick
+import org.kde.kirigami as Kirigami
 
 Item {
     id: tile
+    readonly property real k: Kirigami.Units.longDuration / 200   // the system's animation speed (see Main.qml)
     property string label
     property string icon: ""            // image://sni/... or ""
     property string glyph: ""           // in the disc instead of the label's first character
@@ -23,11 +25,11 @@ Item {
         anchors.fill: parent
         radius: 18
         color: Qt.rgba(1, 1, 1, tap.pressed ? 0.20 : 0.12)
-        Behavior on color { ColorAnimation { duration: 150; easing.type: Easing.OutCubic } }
-        scale: tap.pressed ? 0.96 : 1
-        Behavior on scale { NumberAnimation { duration: 160; easing.type: Easing.OutCubic } }
+        Behavior on color { ColorAnimation { duration: 150 * tile.k; easing.type: Easing.OutCubic } }
+        scale: tap.pressed ? 0.97 : 1
+        Press on scale {}
         opacity: tile.busy ? 0.5 : 1
-        Behavior on opacity { NumberAnimation { duration: 150; easing.type: Easing.OutCubic } }
+        Behavior on opacity { NumberAnimation { duration: 150 * tile.k; easing.type: Easing.OutCubic } }
 
         // fixed rows (icon 14..46, label 54..70: the 32 + 8 + 16 block centred in 84), the same line on every tile
         Image {
@@ -75,6 +77,7 @@ Item {
         TapHandler {
             id: tap
             enabled: !tile.busy
+            longPressThreshold: 0.45
             gesturePolicy: TapHandler.ReleaseWithinBounds
             onTapped: { backend.haptic(); tile.tapped(tile.mapToItem(null, tile.width / 2, tile.height / 2)) }
             onLongPressed: { backend.haptic(); tile.longPressed() }

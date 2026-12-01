@@ -8,9 +8,22 @@
 // Off while the on-screen keyboard or the control centre is mapped, as the bottom edge (linux/gesture
 // kwin-script): KWin's edge strip (8 logical px) eats every touch that starts in it, so the keyboard's
 // outermost keys and the open sheet's right edge would lose taps.
-const EDGES = [2, 6];
+//
+// The desktop mode (linux/desktopmode: a real mouse = the standard KDE desktop) has no back gesture; there the right
+// edge opens the control centre and the left edge does nothing (owner 11-26: 「在桌面模式下，控制面板应该可以右侧侧滑
+// 呼出才对」: the desktop mode stops the shellbar and with it the top edge's pull-down strip, so a finger had no way
+// to the control centre). kwinrc [Script-y700-edge] Desktop=true says so when this loads; the shortcuts
+// y700-edge-desktop / y700-edge-tablet (no keys, y700-desktopmode invokes them) switch the loaded script, as
+// y700-stage's Active and y700-stage-on / -off. showSide("right"): the control centre (the left side is the
+// notifications), opened the way show() opens it (no finger to follow: a KWin touch edge only says "swiped").
+const RIGHT = 2, LEFT = 6;
 const BLOCKERS = ["y700-osk", "y700-control-center"];   // layer-shell surfaces: resourceClass = executable
-let armed = false;
+const GUARDED_RX = /^(steam_app_|gamescope|moonlight|com\.moonlight_stream|dev\.f-io\.livi|livi$|retroarch|ppsspp|yuzu|ryujinx|dolphin-emu|cemu|rpcs3)/i;
+let desktop = String(readConfig("Desktop", false)) === "true";   // kwinrc gives strings
+let armed = [];      // the edges registered now
+let armedFor = "";   // and for which mode ("" while none)
+let guardBackAt = 0;
+let guardBackCls = "";
 
 function isBlocker(w) {
     return w.inputMethod || BLOCKERS.indexOf(w.resourceClass) >= 0;
@@ -27,24 +40,54 @@ function back() {
     let w = workspace.activeWindow;
     const cls = w ? String(w.resourceClass) : "";
     const full = !!(w && w.fullScreen);
+    if (full && GUARDED_RX.test(cls)) {
+        const now = Date.now();
+        if (guardBackCls !== cls || now - guardBackAt > 2000) {
+            guardBackCls = cls;
+            guardBackAt = now;
+            callDBus("fyi.y700.ControlCenter", "/ControlCenter", "fyi.y700.ControlCenter", "haptic");
+            return;
+        }
+        guardBackAt = 0;
+    }
     callDBus("fyi.y700.ControlCenter", "/ControlCenter", "fyi.y700.ControlCenter", "back", cls, full);
 }
 
+function openCentre() {
+    callDBus("fyi.y700.ControlCenter", "/ControlCenter", "fyi.y700.ControlCenter", "showSide", "right");
+}
+
 function update(added, removed) {
-    const want = !blocked(added, removed);
-    if (want === armed) {
+    const want = blocked(added, removed) ? [] : desktop ? [RIGHT] : [RIGHT, LEFT];
+    const mode = want.length ? (desktop ? "desktop" : "tablet") : "";
+    if (mode === armedFor) {
         return;
     }
-    EDGES.forEach(function (e) {
-        if (want) {
-            registerTouchScreenEdge(e, back);
-        } else {
-            unregisterTouchScreenEdge(e);
-        }
-    });
+    armed.forEach(function (e) { unregisterTouchScreenEdge(e); });
+    want.forEach(function (e) { registerTouchScreenEdge(e, desktop ? openCentre : back); });
+    const was = armedFor;
     armed = want;
-    print("y700-edge: side edges (back) " + (armed ? "on" : "off"));
+    armedFor = mode;
+    if (mode === "desktop" || was === "desktop") {
+        print("y700-edge: right edge (control centre) " + (mode === "desktop" ? "on" : "off"));
+    }
+    if (mode === "tablet" || was === "tablet") {
+        print("y700-edge: side edges (back) " + (mode === "tablet" ? "on" : "off"));
+    }
 }
+
+function setMode(d) {
+    if (d === desktop) {
+        return;
+    }
+    desktop = d;
+    print("y700-edge: " + (d ? "desktop mode (right edge = control centre)" : "tablet mode (side edges = back)"));
+    update(null, null);
+}
+registerShortcut("y700-edge-desktop", "Y700: side edges for the desktop mode (right edge = control centre)", "",
+                 function () { setMode(true); });
+registerShortcut("y700-edge-tablet", "Y700: side edges for the tablet UI (both = back)", "",
+                 function () { setMode(false); });
 
 // The control centre's 「显示桌面」 (11-01): org.kde.kglobalaccel /component/kwin invokeShortcut "y700-show-desktop".
 // Every window minimized, the active one last (as the task cards' minimizeAll: the focus does not pass through the
@@ -63,4 +106,5 @@ registerShortcut("y700-show-desktop", "Y700: minimize every window (show the des
 
 workspace.windowAdded.connect(function (w) { if (isBlocker(w)) update(w, null); });
 workspace.windowRemoved.connect(function (w) { if (isBlocker(w)) update(null, w); });
+print("y700-edge: loaded, " + (desktop ? "desktop" : "tablet") + " mode");
 update(null, null);

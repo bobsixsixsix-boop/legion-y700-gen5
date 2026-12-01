@@ -78,6 +78,8 @@ def cgroup_key(path: str, uid: Optional[int] = None) -> str:
     if not (us.startswith("user-") and us.endswith(".slice")):
         return "/user.slice"
     n = us[len("user-"):-len(".slice")]
+    if uid is not None and n == "0" and uid != 0:
+        return "r/root"               # root SSH / compile / maintenance sessions
     if uid is not None and n != str(uid):
         return "/user.slice"          # another user's sessions: only in the slice total
     third = c[2] if len(c) > 2 else ""

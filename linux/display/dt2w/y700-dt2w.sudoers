@@ -1,0 +1,2 @@
+# /etc/sudoers.d/y700-dt2w: allow the control center's 「双击亮屏」 tile to toggle DT2W without password.
+user ALL=(root) NOPASSWD: /usr/local/bin/y700-dt2w

@@ -95,6 +95,13 @@ $RUN kwriteconfig6 --file kwinrc --group Plugins --key y700-taskswitcherEnabled 
 home
 # after every dpkg run: does the installed build still start under the new KWin / plasma-mobile / Qt? (10-23; a
 # headless test KWin, never the live session; switches it off for the next login if not - see the script's header)
+# Stage smoke.sh + metadata/ui/patch under /usr/local/src/y700-gesture/taskswitcher so aptcheck always finds them.
+TS_SRC=/usr/local/src/y700-gesture/taskswitcher
+if [ "$SRC" != "$TS_SRC" ]; then
+    rm -rf "$TS_SRC"
+    mkdir -p "$TS_SRC"
+    cp -a "$SRC/." "$TS_SRC/"
+fi
 install -D -m 755 "$SRC/y700-taskswitcher-aptcheck" /usr/local/libexec/y700-taskswitcher-aptcheck
 echo 'DPkg::Post-Invoke { "/usr/local/libexec/y700-taskswitcher-aptcheck || true"; };' > /etc/apt/apt.conf.d/99y700-taskswitcher
 [ "${Y700_SKIP_SMOKE:-}" = 1 ] || /usr/local/libexec/y700-taskswitcher-aptcheck --stamp >/dev/null

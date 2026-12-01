@@ -1,0 +1,12 @@
+[Unit]
+Description=Y700: keep KWin's manual rotation in step with auto-rotation (no spin on wake)
+After=plasma-kwin_wayland.service
+PartOf=graphical-session.target
+
+[Service]
+ExecStart=/usr/local/bin/y700-rotsync
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=graphical-session.target

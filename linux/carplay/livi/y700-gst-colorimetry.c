@@ -1,4 +1,4 @@
-/* y700-gst-colorimetry.c -- LD_PRELOAD for LIVI's gst-host (LIVI_GST_PRELOAD, set by /usr/local/bin/y700-carplay).
+/* y700-gst-colorimetry.c -- LD_PRELOAD for LIVI's livi-output, gst-host before 10.5.0 (LIVI_GST_PRELOAD, set by /usr/local/bin/y700-carplay).
  *
  * The iPhone's CarPlay video (HEVC 1152x720) says, in its VUI, full-range BT.709 with the sRGB transfer function:
  * colorimetry "1:3:7:1". GStreamer's v4l2 decoders (v4l2h265dec on iris) only take the colorimetries they probed

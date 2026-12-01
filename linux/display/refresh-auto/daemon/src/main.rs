@@ -8,6 +8,17 @@
 // back. Each window report also goes to the battery page's foreground log (linux/power/battery/DESIGN.md section 3).
 // Status: gdbus call --session -d fyi.y700.RefreshAuto -o /RefreshAuto -m fyi.y700.RefreshAuto.status
 //
+// The video hint (2026-11-20, kernel y23's patch 1062; owner: "看 120fps 视频 … 肯定不能锁60"). Since y22 the kernel
+// stretches the frame itself (idle refresh policy 3) and this daemon no longer switches modes on the tablet ("enabled":
+// false). y23's kernel measures the picture, and a player that redraws every refresh whatever its film's rate looks
+// fast to it. So, independent of "enabled", the same decision that used to pick the video mode is written to
+// /sys/module/msm/parameters/idle_refresh_cap: the Hz a fullscreen playing video needs (the config map: 30 for 30 fps,
+// 60 for 60 fps; without a map hit 60 up to 61 fps - 24/25/48/50 fps film - and 120 up to 121 fps), 0 = no cap when
+// nothing plays, the session is locked, the player cannot tell its rate or the film is faster than 121 fps. Up at
+// once, down after enter_delay_s; cleared on SIGTERM and by --restore.
+// The kernel alone decides what the cap means (only while nobody touches and the picture moves). No knob (an older
+// kernel) or no permission: one log line, no hint, everything else as before. status has "hint_hz".
+//
 // Rust port (2026-11-03) of the Python + Gio daemon (last Python version: git 669f79f
 // linux/display/refresh-auto/y700-refresh-auto, with test-retry-offline.py, test-log-fg.py and the two shell tests).
 // Decision, timings, log lines, config file, state files, the fg log and the D-Bus interface are the same - the logic
@@ -59,7 +70,8 @@ use wl::Wl;
 
 const NAME: &str = "fyi.y700.RefreshAuto";
 const KWIN_NAME: &str = "y700-refresh-auto";
-/// touch, pen, volume keys: read only while a video wants a lower rate
+/// touch, pen, volume keys: read only while a video wants a lower rate, or a window that draws every refresh is in
+/// front (logic.rs redraw_cap)
 const TOUCHISH: [&str; 4] = ["NVTCapacitiveTouchScreen", "NVTCapacitivePen", "pmic_resin", "gpio-keys"];
 const POWER_KEY: &str = "pmic_pwrkey";
 const EV_SIZE: usize = 24; // struct input_event on arm64
@@ -77,6 +89,9 @@ const LOGIN1_MATCH: &str = "type='signal',sender='org.freedesktop.DBus',interfac
 const STATE_MASK: u32 = libc::IN_CREATE | libc::IN_CLOSE_WRITE | libc::IN_MOVED_TO | libc::IN_MOVED_FROM | libc::IN_DELETE | libc::IN_ONLYDIR;
 const CONF_MASK: u32 = libc::IN_CLOSE_WRITE | libc::IN_MOVED_TO | libc::IN_ONLYDIR;
 const KWINCONF_NAME: &str = "kwinoutputconfig.json";
+/// kernel y23 (patch 1062): what a fullscreen video needs while nobody touches, 0 = the kernel measures the picture.
+/// Group-writable; /etc/tmpfiles.d/y700-refresh-hint.conf gives the group to the desktop user at boot.
+const CAP_KNOB: &str = "/sys/module/msm/parameters/idle_refresh_cap";
 /// how often a lost KWin connection is tried again (the dpms tick covers the screen-off guard meanwhile)
 const KWIN_RETRY_S: f64 = 5.0;
 /// --decide-test's table: fps -> the rate it must get at a 120 Hz base
@@ -232,6 +247,12 @@ fn pidfd(pid: i64) -> io::Result<OwnedFd> {
     Ok(unsafe { OwnedFd::from_raw_fd(fd as RawFd) })
 }
 
+/// The cap knob is opened, never created: a kernel without it says ENOENT.
+fn write_cap(hz: i64) -> Result<(), String> {
+    let knob = Path::new(CAP_KNOB);
+    fs::OpenOptions::new().write(true).open(knob).and_then(|mut f| f.write_all(format!("{hz}\n").as_bytes())).map_err(|e| oserr(&e, knob))
+}
+
 /// restore()'s kscreen-doctor: bounded by timeout(1), waited for
 fn restore_cmd(mode: &str) -> Result<(), String> {
     Command::new("timeout")
@@ -359,7 +380,7 @@ struct Real {
     /// the running kscreen-doctor and its pidfd
     child: Option<(Child, OwnedFd)>,
     touch_paths: Vec<String>,
-    /// open only while a video wants a lower rate
+    /// open only while Out::touch(true): see TOUCHISH
     touch_fds: Vec<File>,
     pidfds: Vec<(i64, OwnedFd)>,
     sleep_fd: Option<OwnedFd>,
@@ -474,6 +495,9 @@ impl Out for Real {
     }
     fn release_sleep_lock(&mut self) {
         self.sleep_fd = None;
+    }
+    fn cap(&mut self, hz: i64) -> Result<(), String> {
+        write_cap(hz)
     }
 }
 
@@ -605,6 +629,13 @@ fn on_call(ra: &mut Ra<Real>, m: &Msg, session: bool) {
         Route::ActiveWindow(cls, covers, pid) => match bus.reply(m, "", &[]) {
             Ok(()) => {
                 ra.on_active_window(&cls, covers, pid as i64);
+                Ok(())
+            }
+            Err(e) => Err(e),
+        },
+        Route::CoveringWindow(cls, pid) => match bus.reply(m, "", &[]) {
+            Ok(()) => {
+                ra.on_covering_window(&cls, pid as i64);
                 Ok(())
             }
             Err(e) => Err(e),
@@ -836,6 +867,7 @@ fn main() {
     }
     let home = std::env::var("HOME").unwrap_or_default();
     if args.iter().any(|a| a == "--restore") {
+        let _ = write_cap(0); // a cap left by a daemon that crashed or was killed; no knob, no cap
         let h = Path::new(&home);
         let base = Cfg::load(read_text(&h.join(".config/y700-refresh-auto.json")).as_deref()).base_hz;
         restore(kwin_hz(&h.join(".config").join(KWINCONF_NAME)), base, "restore", restore_cmd);
@@ -1070,7 +1102,7 @@ pub(crate) mod tests {
                     match obj::route(&m, true) {
                         Route::Reply(sig, body) => srv.reply(&m, sig, &body).unwrap(),
                         Route::Error(name, text) => srv.error(&m, name, &text).unwrap(),
-                        Route::ActiveWindow(..) => srv.reply(&m, "", &[]).unwrap(),
+                        Route::ActiveWindow(..) | Route::CoveringWindow(..) => srv.reply(&m, "", &[]).unwrap(),
                         Route::Status => srv.reply(&m, "s", &string_body("{}")).unwrap(),
                     }
                 }
@@ -1081,7 +1113,7 @@ pub(crate) mod tests {
         const PEER: &str = "org.freedesktop.DBus.Peer";
         use obj::{IFACE, PATH};
         use Arg::Str;
-        let probes: [(&str, &str, &str, &[Arg]); 20] = [
+        let probes: [(&str, &str, &str, &[Arg]); 21] = [
             ("/", I, "Introspect", &[]),
             (PATH, I, "Introspect", &[]),
             ("/Nope", I, "Introspect", &[]),
@@ -1102,6 +1134,7 @@ pub(crate) mod tests {
             (PATH, IFACE, "status", &[Str("x")]),
             (PATH, "", "status", &[]),
             (PATH, IFACE, "activeWindow", &[Str("x")]), // refused for its signature before any handler runs
+            (PATH, IFACE, "coveringWindow", &[Str("x")]),
         ];
         // (exact, readable)
         let show = |r: io::Result<Msg>| match r {
@@ -1123,7 +1156,7 @@ pub(crate) mod tests {
         let json::J::Obj(kv) = json::parse(&text).unwrap() else { panic!("{text}") };
         let keys: Vec<&str> = kv.iter().map(|k| k.0.as_str()).collect();
         assert_eq!(keys, ["base_hz", "cur_hz", "expected_hz", "video_target", "active", "players", "manual", "locked", "touch_age_s",
-            "touch_attached", "shielded_touches", "backoff", "fg_log_errors"]);
+            "touch_attached", "shielded_touches", "backoff", "fg_log_errors", "hint_hz", "covering"]);
         let home = std::env::var("HOME").unwrap();
         let kwin = kwin_hz(&Path::new(&home).join(".config").join(KWINCONF_NAME));
         println!("kwinoutputconfig.json: {kwin:?} Hz");
@@ -1137,6 +1170,7 @@ pub(crate) mod tests {
         // the KWin script reports to this interface; KWin has it loaded
         let script = Path::new(&home).join(".local/share/kwin/scripts/y700-refresh-auto/contents/code/main.js");
         assert!(read_text(&script).unwrap().contains(r#"callDBus("fyi.y700.RefreshAuto", "/RefreshAuto", "fyi.y700.RefreshAuto", "activeWindow""#));
+        assert!(read_text(&script).unwrap().contains(r#"callDBus("fyi.y700.RefreshAuto", "/RefreshAuto", "fyi.y700.RefreshAuto", "coveringWindow""#));
         let loaded = ses.call_t(2000, "org.kde.KWin", "/Scripting", "org.kde.kwin.Scripting", "isScriptLoaded", &[Str(KWIN_NAME)]).unwrap();
         assert_eq!(first_u32(&loaded, 'b'), Some(1));
         let locked = ses.call_t(1000, SCREENSAVER, "/ScreenSaver", SCREENSAVER, "GetActive", &[]).map(|m| first_u32(&m, 'b'));

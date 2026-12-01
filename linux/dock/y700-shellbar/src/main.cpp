@@ -14,14 +14,18 @@
 // The windows are declared in QML (qml/Main.qml); here they only get their layer-shell roles before they are
 // first shown (LayerShellQt reads them when the surface is created), then QML decides what is mapped.
 #include "apps.h"
+#include "background.h"
 #include "hud.h"
 #include "shell.h"
 #include "status.h"
+#include "tray.h"
+#include "uninstall.h"
 #include <LayerShellQt/Shell>
 #include <LayerShellQt/Window>
 #include <QDBusConnection>
 #include <QElapsedTimer>
 #include <QGuiApplication>
+#include <QMouseEvent>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
 #include <QQuickWindow>
@@ -33,10 +37,15 @@ using LS = LayerShellQt::Window;
 // A pull that starts on the status bar or the strip: the finger goes down, moves down 6 px, and from then on every
 // move is the sheet's. A Wayland touch stays with the surface it went down on however far it moves, so the whole
 // pull arrives here. Left half of the screen = notification centre, right half = control centre.
+// A touch that ends without a pull, less than 24 px from where it went down, is a tap: the status bar's tray icons
+// (11-15). Shell's barPressed / barTapped hand it to the QML with x (window x = screen x) and which window it was.
 class Puller : public QObject
 {
 public:
-    Puller(Shell *shell, QWindow *win) : QObject(win), m_shell(shell), m_win(win) { win->installEventFilter(this); }
+    Puller(Shell *shell, QWindow *win, bool strip) : QObject(win), m_shell(shell), m_win(win), m_strip(strip)
+    {
+        win->installEventFilter(this);
+    }
 
 protected:
     bool eventFilter(QObject *, QEvent *e) override
@@ -46,41 +55,69 @@ protected:
             touch(static_cast<QTouchEvent *>(e));
             e->accept();
             return true;
-        case QEvent::MouseButtonPress: case QEvent::MouseMove: case QEvent::MouseButtonRelease:
-            return true;   // the synthesized mouse of the same touch; the bars have nothing to click
+        case QEvent::MouseButtonPress: case QEvent::MouseButtonRelease:
+            mouse(static_cast<QMouseEvent *>(e));
+            return true;
+        case QEvent::MouseMove:
+            return true;
         default:
             return false;
         }
     }
 
 private:
+    // a real mouse's click (the Magic Mouse) on a tray icon; a touch's synthesized mouse is dropped, touch() has it
+    void mouse(QMouseEvent *e)
+    {
+        if (e->button() != Qt::LeftButton || (e->pointingDevice() && e->pointingDevice()->type() == QInputDevice::DeviceType::TouchScreen))
+            return;
+        const double x = e->position().x();
+        if (e->type() == QEvent::MouseButtonPress) {
+            m_mx0 = x;
+            Q_EMIT m_shell->barPressed(x, true, m_strip);
+            return;
+        }
+        Q_EMIT m_shell->barPressed(x, false, m_strip);
+        if (qAbs(x - m_mx0) < 24) Q_EMIT m_shell->barTapped(x, m_strip);
+    }
+
     void touch(QTouchEvent *e)
     {
         if (e->points().isEmpty()) return;
         const QEventPoint &pt = e->points().first();
         const double y = pt.position().y();   // both windows sit at the top: window y = screen y
+        const double x = pt.position().x();
         if (e->type() == QEvent::TouchBegin) {
-            m_y0 = y; m_down = true; m_pulling = false; m_vy = 0;
-            m_side = pt.position().x() < m_win->width() / 2 ? "left" : "right";
+            if (m_shell->ccOpen()) return;
+            m_y0 = y; m_x0 = x; m_down = true; m_pulling = false; m_vy = 0;
+            if (m_strip) m_shell->setStripPulling(true);
+            m_side = x < m_win->width() / 2 ? "left" : "right";
             m_clock.start(); m_lastY = y; m_lastT = 0;
+            Q_EMIT m_shell->barPressed(x, true, m_strip);
             return;
         }
         if (!m_down) return;
         if (e->type() == QEvent::TouchCancel) {
             if (m_pulling) m_shell->pullEnd(-1000.0);
+            else Q_EMIT m_shell->barPressed(x, false, m_strip);
             m_down = m_pulling = false;
+            if (m_strip) m_shell->setStripPulling(false);
             return;
         }
-        // velocity: exponential average over the moves, px/s; a finger that stopped before lifting has none left
+        // velocity: exponential average over the moves, px/s; a finger that stopped before lifting has none left.
+        // The lift itself is no move (it comes where the last move was, a few ms later): until 11-13 it went into
+        // the average as a move of 0 px, and every speed handed to the control centre was 0.4 of the finger's
+        // (the thresholds in its pullEnd() were raised 2.5 x with this fix: the same flicks open and close)
         const qint64 t = m_clock.elapsed();
-        if (e->type() == QEvent::TouchEnd && t - m_lastT > 80) m_vy = 0;
+        if (e->type() == QEvent::TouchEnd) { if (t - m_lastT > 80) m_vy = 0; }
         else if (t > m_lastT) {
             const double v = (y - m_lastY) * 1000.0 / double(t - m_lastT);
             m_vy = m_lastT == 0 ? v : 0.6 * v + 0.4 * m_vy;
             m_lastY = y; m_lastT = t;
         }
-        if (!m_pulling && y - m_y0 > 6) {
+        if (!m_pulling && y - m_y0 > 8 && (y - m_y0) > qAbs(x - m_x0)) {
             m_pulling = true;
+            Q_EMIT m_shell->barPressed(x, false, m_strip);
             m_shell->pullBegin(m_side);
         }
         if (m_pulling) m_shell->pullMove(y);
@@ -88,16 +125,21 @@ private:
             if (m_pulling) {
                 m_shell->pullEnd(m_vy);
                 fprintf(stderr, "pull %s: from %.0f to %.0f, %.0f px/s at the end\n", qPrintable(m_side), m_y0, y, m_vy);
+            } else {
+                Q_EMIT m_shell->barPressed(x, false, m_strip);
+                if (qAbs(x - m_x0) < 24) Q_EMIT m_shell->barTapped(x, m_strip);
             }
             m_down = m_pulling = false;
+            if (m_strip) m_shell->setStripPulling(false);
         }
     }
 
     Shell *m_shell;
     QWindow *m_win;
+    bool m_strip;
     QString m_side;
     bool m_down = false, m_pulling = false;
-    double m_y0 = 0, m_vy = 0, m_lastY = 0;
+    double m_y0 = 0, m_x0 = 0, m_mx0 = 0, m_vy = 0, m_lastY = 0;
     qint64 m_lastT = 0;
     QElapsedTimer m_clock;
 };
@@ -124,9 +166,36 @@ int main(int argc, char **argv)
 {
     LayerShellQt::Shell::useLayerShell();
     QGuiApplication app(argc, argv);
+    app.setQuitOnLastWindowClosed(false);
+
+    // Lightweight KDE Desktop Mode floating pill (`y700-shellbar --hud-pill`):
+    // registers fyi.y700.HudPill only, never touches fyi.y700.Shellbar or org.freedesktop.Notifications.
+    if (argc > 1 && QString::fromLocal8Bit(argv[1]) == QLatin1String("--hud-pill")) {
+        app.setApplicationName("y700-hud-pill");
+        app.setDesktopFileName("y700-shellbar");
+        QDBusConnection bus = QDBusConnection::sessionBus();
+        if (!bus.registerService("fyi.y700.HudPill")) {
+            fprintf(stderr, "y700-hud-pill is already running\n");
+            return 0;
+        }
+        Shell shell;
+        Hud hud;
+        QQmlApplicationEngine engine;
+        engine.rootContext()->setContextProperty("shell", &shell);
+        engine.rootContext()->setContextProperty("hud", &hud);
+        engine.load(QUrl::fromLocalFile(QStringLiteral(QML_DIR "/HudPillHost.qml")));
+        if (engine.rootObjects().isEmpty()) { fprintf(stderr, "HudPillHost.qml failed to load\n"); return 1; }
+        QObject *root = engine.rootObjects().first();
+        QQuickWindow *pill = win(root, "hudPillWin");
+        if (!pill) return 1;
+        layer(pill, LS::LayerOverlay, {LS::AnchorTop}, -1, "dock");
+        LS::get(pill)->setMargins(QMargins(0, 6, 0, 0));
+        root->setProperty("ready", true);
+        return app.exec();
+    }
+
     app.setApplicationName("y700-shellbar");
     app.setDesktopFileName("y700-shellbar");   // KWin matches the .desktop for org_kde_plasma_window_management
-    app.setQuitOnLastWindowClosed(false);
     // libnotificationmanager reads this when it registers org.freedesktop.Notifications (Banners.qml's model): as
     // plasmashell does (plasma-workspace shell/main.cpp), take the name over from whoever holds it and let nobody
     // take it back - the one notification server of the session
@@ -144,19 +213,28 @@ int main(int argc, char **argv)
     Apps apps;
     shell.setApps(&apps);   // before any D-Bus call is served: the event loop starts below
     Hud hud;
+    // the status bar's background apps (src/background.h): the control centre's tray host, compiled in, its items
+    // followed all the time (the bar is always up: setOpen below), and the apps without a window
+    Tray tray;
+    Background background(&tray, &apps);
     QQmlApplicationEngine engine;
+    engine.addImageProvider(QStringLiteral("sni"), tray.imageProvider());
+    engine.rootContext()->setContextProperty("tray", &tray);
+    engine.rootContext()->setContextProperty("bgApps", &background);
     engine.rootContext()->setContextProperty("shell", &shell);
     engine.rootContext()->setContextProperty("sysStatus", &status);
     engine.rootContext()->setContextProperty("hud", &hud);
     engine.rootContext()->setContextProperty("apps", &apps);
+    Uninstall uninstall(&apps);   // the app grid's 「卸载」 (src/uninstall.h)
+    engine.rootContext()->setContextProperty("uninstall", &uninstall);
     engine.load(QUrl::fromLocalFile(QStringLiteral(QML_DIR "/Main.qml")));
     if (engine.rootObjects().isEmpty()) { fprintf(stderr, "QML failed to load\n"); return 1; }
     QObject *root = engine.rootObjects().first();
 
     QQuickWindow *bar = win(root, "statusWin"), *strip = win(root, "stripWin"), *dock = win(root, "dockWin"),
                  *grid = win(root, "gridWin"), *banners = win(root, "bannerWin"), *hudw = win(root, "hudWin"),
-                 *back = win(root, "backWin");
-    if (!bar || !strip || !dock || !grid || !banners || !hudw || !back) return 1;
+                 *hudpill = win(root, "hudPillWin"), *back = win(root, "backWin"), *menu = win(root, "trayMenuWin");
+    if (!bar || !strip || !dock || !grid || !banners || !hudw || !hudpill || !back || !menu) return 1;
     // Scope "dock" (KWin: window type Dock, as Plasma's own panel) for what maps and unmaps often: KWin's scale
     // effect animates every window of the plain type as it maps (0.8 -> 1 with a fade; the blur effect skips a
     // transformed window, so the frosted body came in sharp and blurred only at the end, 10-22) and leaves docks
@@ -180,11 +258,23 @@ int main(int argc, char **argv)
     // the screen's edge, not below the bar's exclusive zone, so the bar moving layers never shifts it
     layer(hudw, LS::LayerBottom, {LS::AnchorTop | LS::AnchorLeft}, -1, "dock");
     LS::get(hudw)->setMargins(QMargins(22, 28 + 18, 0, 0));
+    // Centered compact floating HUD pill over fullscreen games/apps (replaces lifting the opaque StatusBar to Overlay)
+    layer(hudpill, LS::LayerOverlay, {LS::AnchorTop}, -1, "dock");
+    LS::get(hudpill)->setMargins(QMargins(0, 6, 0, 0));
     // the stage manager's backdrop: the whole screen, Bottom layer too; it maps after the widget, so it is above it
     // (the widget only shows on the desktop, where the backdrop is away anyway)
     layer(back, LS::LayerBottom, {LS::AnchorTop | LS::AnchorBottom | LS::AnchorLeft | LS::AnchorRight}, -1, "dock");
-    new Puller(&shell, bar);
-    new Puller(&shell, strip);
+    // a tray icon's menu (qml/TrayMenu.qml): the whole screen while it is up, over everything (fullscreen apps, the
+    // banners), so a tap anywhere else closes it and nothing else
+    layer(menu, LS::LayerOverlay, {LS::AnchorTop | LS::AnchorBottom | LS::AnchorLeft | LS::AnchorRight}, -1, "dock");
+    new Puller(&shell, bar, false);
+    new Puller(&shell, strip, true);
+    // the token an activated item gets comes from the bar (KWin gives y700-shellbar tokens anyway: window management
+    // is granted to it, y700-shellbar.desktop); its scale sizes the icons
+    tray.setWindow(bar);
+    // shortcut: followed with the screen off too (an animated tray icon is read once a second then), until the
+    // shellbar knows the screen's power state
+    tray.setOpen(true);
 
     root->setProperty("ready", true);   // from here QML maps the windows
     return app.exec();

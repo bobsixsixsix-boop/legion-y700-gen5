@@ -2,10 +2,15 @@
 # Whole-device power for the MangoHud overlay (exec=), also usable in a terminal.
 # On a charger: input (USB V*I) minus what goes into the battery; on battery: the discharge.
 B=/sys/class/power_supply/qcom-battmgr-bat; U=/sys/class/power_supply/qcom-battmgr-usb
-bp=$(cat $B/power_now 2>/dev/null || echo 0)                     # uW, + charging / - discharging
-on=$(cat $U/online 2>/dev/null || echo 0)
+# Use current_now * voltage_now instead of power_now (firmware sticks power_now at 100121690 uW after full-charge boot)
+bi=$(cat "$B/current_now" 2>/dev/null || echo 0)
+bv=$(cat "$B/voltage_now" 2>/dev/null || echo 0)
+bp=$(( bi / 1000 * bv / 1000 ))                                  # uW, + charging / - discharging
+on=$(cat "$U/online" 2>/dev/null || echo 0)
 if [ "$on" = 1 ]; then
-	ip=$(( $(cat $U/current_now) / 1000 * $(cat $U/voltage_now) / 1000 ))   # uW
+	ui=$(cat "$U/current_now" 2>/dev/null || echo 0)
+	uv=$(cat "$U/voltage_now" 2>/dev/null || echo 0)
+	ip=$(( ui / 1000 * uv / 1000 ))   # uW
 	sys=$(( ip - bp ))
 	byp=$(tb323fu-ctl --json battery 2>/dev/null | grep -q '"Bypass": *true' && echo " bypass" || true)
 	if [ $ip -le 0 ] && [ $bp -gt 500000 ]; then

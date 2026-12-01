@@ -481,8 +481,17 @@ def boot_steps(ctx: Ctx, boot8: Optional[str]) -> list[Step]:
 
 def int_bands(ivs: list[tuple[float, float]]) -> list[tuple[int, int]]:
     """Whole-second bands, sorted, empty ones dropped, overlapping or touching ones merged."""
-    out: list[list[int]] = []
+    # Merge touching/overlapping float intervals first so adjacent sub-second slivers do not vanish before rounding.
+    merged: list[list[float]] = []
     for a, b in sorted(ivs):
+        if b <= a:
+            continue
+        if merged and a <= merged[-1][1] + 1e-6:
+            merged[-1][1] = max(merged[-1][1], b)
+        else:
+            merged.append([a, b])
+    out: list[list[int]] = []
+    for a, b in merged:
         x, y = int(round(a)), int(round(b))
         if y <= x:
             continue

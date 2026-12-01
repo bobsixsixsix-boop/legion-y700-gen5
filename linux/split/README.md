@@ -1,5 +1,51 @@
 # 分屏（普通桌面下两个应用并排）
 
+> **2026-11-24 起只在私有仓维护**：作者定了不再兼容无极、不再跟 Y700-linux 合并。这份从 Y700-linux `gen5` `645047a` 原样搬来，只把路径换成了私有仓的（`linux/…`）；下面写到无极（wuji）、两台共用、Y700-linux 的地方是搬家前的记录，以后改不用再管无极上能不能跑。
+
+> 从 Gen5 搬来（2026-11-13）。**这是 Gen5 的分屏**；wuji 用自己的那份（Y700-linux 的 `desktop/stage/y700-split/`，没搬过来；同一个 KWin id，见下面「两份分屏脚本」）。Gen5 的开发记录原样保留：文中的「作者」是 Gen5 的使用者，「现状」「测试」都是 Gen5 上的，提交号是 Gen5 主仓的，「开发日志」没公开。
+
+## 两份分屏脚本（2026-11-13 晚起）
+
+两份都是 KWin 脚本 `y700-split`，一台只能装一份：
+
+| | 路径 | 安装 | 样子 |
+|---|---|---|---|
+| Gen5 | `linux/split/`（这里） | `install.sh`；在 wuji 上会拒绝，`Y700_SPLIT_GEN5=1` 才装 | 照 vivo：留标题栏，6 px 缝、圆角，三个入口、选择面板 |
+| wuji | `linux/stage/y700-split/` | 它自己的 `install.sh` | 照 ColorOS 17：去标题栏，10 dp 黑条、三点把手，拖的时候盖模糊遮罩 |
+
+批 3 曾经想合成一份（下面两节是当时的记录），但 wuji 在 a304fda 之后又按 ColorOS 17 改了 5 笔（`8fdb6d8`…`f04e9ed`：拖动时盖遮罩、松手才改大小、模糊、交接不闪），和这里走的是两个方向，所以合并 origin/main 时把 wuji 那份原样留下、给 wuji 用。两边都提供快捷键 `y700-split-next` 和 `y700-split-next-left`（后者 wuji 11-13 晚加：在应用里长按 Dock 图标往上拖出 Dock，松在左半边时新应用去左边；Gen5 这份里是 `splitNext(true)`，当前应用去右半边），Dock 拖文件、拖图标分屏在哪台都能用。新快捷键要 KWin 重新载入脚本（重新登录）后才有。以后要不要合成一份，两边商量了再说。
+
+## 合并：wuji 的 `y700-split-next`（2026-11-13）
+
+wuji 11-13 写过一个也叫 `y700-split` 的 KWin 脚本（命令式 JS，`contents/code/main.js`）：从一个应用里拖出文件，停在 Dock 图标上 600 ms 或者直接放下，Dock 先调快捷键 `y700-split-next`，脚本记住当前应用，接下来 8 s 内激活的另一个窗口去右半边、原来的去左半边，用的是 KWin 的贴边（quick tile）。两个脚本同一个 Id，只能装一个，所以合成这一份：
+
+- `Split.qml` 加了同名快捷键 `y700-split-next`（`splitNext()`）：当前应用照「分屏」磁贴那样去左半边，右半边先出「选择另一个应用」，Dock 接着打开或激活的那个应用由选择面板原有的路子（`onWindowActivated` → `choose`）放进右半边。所以拖放进来的分屏也有分隔线、圆角、对调和退出时还原，不再是 KWin 贴边那两半。
+- 和磁贴不同，它什么都不做时不提示：没有能放到旁边的应用、台前调度开着、已经在分屏里，这几种情况 Dock 照常打开应用。
+- wuji 那时的 `main.js` 退役了（它后来自己改成了声明式脚本，见上一节）。wuji 原来写的 `kwinrc [Plugins] y700-splitEnabled=true` 这里的安装脚本照样写。
+- 和 wuji 那版的差别：右边的应用没来之前，右半边一直是选择面板（wuji 那版 8 s 后就不等了）；点空白处取消。
+- 这一改只在 Windows 上读过，没上测试床，两台都没装：Gen5 下次装分屏时跑 ts-bed `split.sh`，再加一轮「拖文件停在 Dock 图标上」；wuji 换成这份以前也要真机试一次。
+  - 11-14 Gen5：ts-bed `split.sh`（17 步）在这份上 `TSBED_OK`；sb-bed `splitpick.sh`、新加的 `../dock/tests/liftout.sh`（从 Dock 拖出图标，`y700-split-next` 去右半边、`y700-split-next-left` 去左半边）都 `SBBED_OK`，之后装上 Gen5 真会话（见「现状」）。「拖文件停在 Dock 图标上」没上测试床：测试床里起不了真应用；叫出 Dock 的 `../gesture/longpress/` 当天也装上了 Gen5。Gen5 这边 11-14 夜里用手指试过：拖文件停在 Dock 图标上分屏、从 Dock 拖出图标松在左半边和右半边，都正常（细节在 `../dock/README.md`「测过」）。wuji 上照旧没试。
+
+## 合并：wuji 的 iPad 式分隔条（a304fda，2026-11-13 晚）
+
+wuji 同一天晚些把自己的 `y700-split` 改成了声明式脚本（`contents/ui/main.qml`）：自己摆两个窗口（去掉标题栏，中间 10 px 黑条），加了一条分隔条。当时（合并提交 ac8a127）没收它的文件，逐条对过；后来 wuji 那份恢复成 wuji 自己用（见「两份分屏脚本」），表的第一行已经过时：wuji 现在拖的时候也盖遮罩、松手才改大小。
+
+| wuji a304fda | 这里 |
+|---|---|
+| 拖分隔条两边跟手（60 ms 节流），松手吸附 1/3、1/2、2/3 | 拖时两边盖遮罩（应用底色加图标），松手一次改到新大小，吸附 30 / 50 / 70 % |
+| 拖过 15 % / 85 %：那一侧最小化，另一侧全屏 | 一样（离边不到 15 % 松手），被挤的那边拖的时候越来越暗 |
+| 双击把手：左右互换 | 点一下把手出菜单「对调应用 / 退出分屏」；拖标题栏到另一半也是对调 |
+| 任意一侧关闭、最小化、最大化、全屏时结束 | 关掉一个：另一个全屏；最大化（按钮、双击标题栏）：退出分屏、它全屏；最小化不拆散：回桌面两个一起收，点开任何一个两个一起回来 |
+| 第三个应用盖上来时分隔条隐藏，切回其中一个两个一起浮上来 | 一样：盖住把手的东西（Dock、横幅、菜单、别的应用）都让它让开；`bringPartner()` |
+| 去掉标题栏、10 px 黑条、方角 | 留着标题栏（拖标题栏是进分屏和对调的入口），6 px #242424 的缝、圆角 10，由圆角特效画（照 vivo） |
+| 分隔条触摸区 44 px 宽，底部 125 px 不放（留给 Dock 和底边上滑） | 把手 48×90 在缝的中间；整条缝（6 px 宽、整个工作区高）也能拖。缝的最底下那一段会不会挡底边上滑，Gen5 没有专门测过，wuji 上第一次试的时候看一眼 |
+| Telegram 自己画标题栏，去不掉；它的最大化按钮也能退出 | 这里不去标题栏，没有这个问题 |
+
+wuji 记下的坑这里也有对应：KWin 按路径缓存声明式脚本的 QML、`unloadScript` 停不掉旧实例——这里的 `install.sh` 每次装进一个新的 `build-<id>` 目录，由不变的 `main.qml` 按 kwinrc 的 BuildId 加载（见「安装」和踩坑 4、5）；内部窗口没有 resourceClass、会被当成第三个应用——这里按标题前缀 `y700-split ` 加上没有 resourceClass 认出自己的窗口（`ours()`），设成不进任务栏，`manageable()` 就不收它。
+
+这份没在 wuji 上跑过；wuji 继续用自己那份。
+
+
 作者 11-10 晚报：「我们的正常的桌面模式也是无法让2个软件同时在一个屏幕上，这有点问题」。同时报的还有「从文件管理器拖文件到 Telegram 拖不过去」，排查见 `linux/stage/README.md` 踩坑第 28 条。作者先选了「先出分屏设计稿」，看完稿子回「照推荐改」：
 
 - 入口三个都要：拖标题栏到边、控制中心「分屏」磁贴、多任务卡片 ▾「分屏」。
@@ -27,6 +73,7 @@
   - `4acc6c0` shellbar 给选择面板的三个方法
   - `8cd023c` 本 README、`install.sh`、体检
 - **真机验收 11-11 作者「都正常」**，文末清单勾了问到的那几项，没问到的三项留着，下次碰分屏时顺手请作者试。
+- **2026-11-14 起 Gen5 从本仓库装**（`gen5` 分支 `343587b`，和 `../dock/` 一起）：平板上的 `/usr/local/src/y700-split/` 换成这个目录（旧的备份在 `/usr/local/src/.y700-bak-20261114/`），和 git 逐个比过 sha256；`INSTALL_OK build 20261114010629`，KWin 日志只有 `y700-split: loaded`，kglobalaccel 里有 `y700-split-next` 和 `y700-split-next-left`，体检「分屏就绪」OK。只换了分屏脚本，圆角特效和多任务卡片没动，不用重登。真机上从 Dock 拖出分屏还没试。
 
 ## 它做什么（大白话）
 
@@ -50,7 +97,7 @@
 
 | 文件 | 装到哪 | 干什么 |
 |---|---|---|
-| `y700-split/metadata.json` | `~user/.local/share/kwin/scripts/y700-split/` | 声明式 KWin 脚本的包信息（`X-Plasma-API: declarativescript`） |
+| `y700-split/metadata.json` | `~桌面用户/.local/share/kwin/scripts/y700-split/` | 声明式 KWin 脚本的包信息（`X-Plasma-API: declarativescript`） |
 | `y700-split/contents/ui/main.qml` | 同上 `contents/ui/` | 一个永远不变的 Loader：按 kwinrc `[Script-y700-split] BuildId` 加载 `contents/build-<id>/ui/Split.qml`，没有 BuildId 时（测试床）加载旁边的 `Split.qml` |
 | `y700-split/contents/ui/Split.qml` | `contents/build-<id>/ui/` | 全部逻辑：模式（off / pick / split）、摆窗口、账本（进分屏前每个窗口原来的位置和是否最大化，出来时还原）、飞行层、拖标题栏、分隔线、选择面板、菜单、提示、快捷键 `y700-split`、跟台前调度让开 |
 | `install.sh` | — | root 跑：装脚本（每次一个新的 `build-<id>` 目录）、写 kwinrc、卸旧的、等加载、查 QML 报错；`--remove` 全部撤掉。见「安装」 |
@@ -184,7 +231,8 @@
   - 11-10 `TSBED_OK`。台前调度的 `stage.sh` 换新特效后也 `TSBED_OK`。
 - **ts-bed `splitmenu.sh`**：多任务卡片 ▾。11-10 `TSBED_OK`，原有 7 个剧本在同一构建上全过。
 - **sb-bed `splittile.sh`**：磁贴四格排得下、点了进面板、点空白取消、台前调度开着时变暗只提示。11-10 `SBBED_OK`。
-- **sb-bed `splitpick.sh`**：shellbar 的三个方法，快捷键调出的面板截图。11-10 `SBBED_OK`。
+- **sb-bed `splitpick.sh`**：shellbar 的三个方法，快捷键调出的面板截图。11-10 `SBBED_OK`，11-14 合并版 shellbar 也 `SBBED_OK`。
+- **sb-bed `../dock/tests/liftout.sh`**（11-14）：在应用里长按 Dock 图标往上拖出，松在右半边、左半边各一次，看两半的位置。测试床起不了真应用（Dock 经 `systemd-run --user` 启动，测试床没有用户管理器），Dock 要了 Dolphin 以后由一个叫 Dolphin 的测试窗口顶上。11-14 `SBBED_OK`。
 - 测试床里没有 shellbar，所以面板没有底图和「其他应用」。sb-bed 里的 KWin 用的是平板上已装的旧特效：方角、卡片跟光标。
 - 改了 `Split.qml` 至少跑 `split.sh`。改了磁贴那一行跑 `splittile.sh` 和 `stagetile.sh`（四格的坐标写在两边）。
 

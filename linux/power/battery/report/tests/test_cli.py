@@ -81,7 +81,9 @@ def real_args(mode="--json"):
 
 def mask_text(txt):
     txt = re.sub(r"用时 \d+ ms", "用时 <ms> ms", txt)
-    return txt.replace(os.path.join(config.DEV_DIR, "coeffs-v1.json"), "<dev>/coeffs-v1.json")
+    for ver in (2, 1):
+        txt = txt.replace(os.path.join(config.DEV_DIR, f"coeffs-v{ver}.json"), f"<dev>/coeffs-v{ver}.json")
+    return txt
 
 
 def diff(a, b, path="$"):
@@ -530,6 +532,7 @@ class Fragmented(unittest.TestCase):
                           (model.KWIN_KEY, (False, False, False, (ses,))),
                           ("u/pipewire.service", (False, False, True, ())),
                           ("l/session-2.scope", (False, False, True, ())),
+                          ("r/root", (False, False, True, ())),
                           ("u/app.slicex.scope", (False, False, True, ())),
                           ("/user.slice", (False, False, False, ()))):
             self.assertEqual(M.leaf_class(key), want, key)
@@ -723,6 +726,10 @@ class Config(TmpDir):
         from y700_battery.types import LiveBattery
         self.assertEqual(cli.health_pct(LiveBattery(pct=1, status="unknown", plugged=False, charge_full_uah=8394000,
                                                     charge_full_design_uah=9000000)), 93)
+        self.assertEqual(cli.health_pct(LiveBattery(pct=1, status="unknown", plugged=False, charge_full_uah=8836000,
+                                                    charge_full_design_uah=9000000, state_of_health=100)), 100)
+        self.assertEqual(cli.health_pct(LiveBattery(pct=1, status="unknown", plugged=False, charge_full_uah=8394000,
+                                                    charge_full_design_uah=9000000, state_of_health=0)), 93)
         self.assertIsNone(cli.health_pct(LiveBattery(pct=1, status="unknown", plugged=False)))
 
 
@@ -801,7 +808,7 @@ class Fit(TmpDir):
             res = fit.fit(inp, lstsq=py_lstsq)
         self.assertGreaterEqual(res["rows"], fit.MIN_ROWS)
         doc = res["doc"]
-        self.assertEqual((doc["version"], doc["date"]), (2, "2026-10-30"))
+        self.assertEqual((doc["version"], doc["date"]), (inp.coeffs.version + 1, "2026-10-30"))
         text = fit.format_fit(res)
         c = config.parse_coeffs(text, "user", "x")               # the suggestion loads as a coeffs file
         for k, p in res["coeffs"].items():
@@ -836,7 +843,9 @@ class Fit(TmpDir):
         days_capture(self.tmp, days=4, per_snap=10)
         rc, o, e = run(["--fit", "--from", self.tmp])
         self.assertEqual(rc, 0, e)
-        self.assertEqual(json.loads(o)["version"], 2)
+        with mock.patch.multiple(config, SHARE_DIR=NOWHERE, user_dir=lambda env=None: NOWHERE):
+            want_ver = config.load_coeffs(True).version + 1
+        self.assertEqual(json.loads(o)["version"], want_ver)
 
 
 # ---------------------------------------------------------------------------------------------

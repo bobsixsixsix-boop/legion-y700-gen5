@@ -1,0 +1,13 @@
+--- a/library/borealis/library/lib/platforms/glfw/glfw_video.cpp
++++ b/library/borealis/library/lib/platforms/glfw/glfw_video.cpp
+@@ -215,6 +215,10 @@
+ #else
+     glfwWindowHint(GLFW_CLIENT_API, GLFW_NO_API);
+ #endif
++#ifdef __linux__
++    // y700: the Wayland app_id names the desktop file, so KWin (icon, task manager, the keyboard gate) knows the window
++    glfwWindowHintString(GLFW_WAYLAND_APP_ID, "cn.xfangfang.wiliwili");
++#endif
+ 
+ #if defined(__APPLE__) || defined(__linux__) || defined(_WIN32)
+     // If the window appears outside the screen, using the default settings

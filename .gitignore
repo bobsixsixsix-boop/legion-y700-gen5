@@ -1,11 +1,8 @@
-# This repo tracks scripts, configs, patches and notes. ROM packages, partition images, logs,
-# toolchains and anything device-identifying stay out.
+# This repo tracks scripts, configs, patches, image builder/flasher and notes.
+# Flashable build outputs, partition images, logs, toolchains and anything device-identifying stay out.
 
-# ROM packages, probes and flashing logs
-/coloros-v*/
-/color-rom-probe/
-/flash-logs/
-/originos-v*/
+# Flashable image build outputs & local scratch bundles
+/dist/
 
 # third-party checkouts and toolchains
 /edl-win/
@@ -13,6 +10,7 @@
 /tools/android-sdk/
 /tools/jdk*/
 /tools/venv/
+/tools/OPlus-Tracker/
 /tools/*.zip
 /y700-recovery/edl/
 /y700-recovery/edlvenv/
@@ -31,8 +29,6 @@
 *.vendor-*
 /stock-zui/cn088-daxService/
 /stock-zui/ksu-y700-dax/system/system_ext/etc/permissions/com.dolby.daxservice.xml
-/android-debloat/refresh-rate/*.port-orig
-/android-debloat/refresh-rate/refresh_rate_config*.xml
 
 # binaries, archives and media
 *.img
@@ -66,12 +62,12 @@
 Image-*
 !Image-*.sha256
 
-# screenshots; diagrams and test shots under linux/ are kept
+# screenshots; diagrams under linux/ are kept
 *.png
 *.jpg
 !linux/**/*.png
 
-# Python / build leftovers
+# Python / Rust / Android build leftovers
 __pycache__/
 *.pyc
 target/

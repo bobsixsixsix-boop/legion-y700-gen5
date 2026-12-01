@@ -12,8 +12,8 @@
 # Needs the y700 modprobe install rules (/etc/modprobe.d/y700-ath12k.conf), which pick the right module.
 # The user's radio switch is never touched: a Wi-Fi the user turned off stays off.
 # Leaves Wi-Fi alone while CarPlay's access point (LIVI's livi-wifi-ap.service, linux/carplay) has it.
-STAMP=/run/y700-wifi-watchdog.last      # "<epoch> ok" | "<epoch> fail <consecutive failures>"
-now=$(date +%s)
+STAMP=/run/y700-wifi-watchdog.last      # "<uptime_s> ok" | "<uptime_s> fail <consecutive failures>"
+now=$(cut -d. -f1 /proc/uptime)
 n=$(journalctl -k --since "-3min" -o cat 2>/dev/null | grep -c "failed to flush transmit queue")
 [ "$n" -ge 2 ] || exit 0
 # The station's disconnect when CarPlay starts can log a flush failure; the AP's own start already reloads ath12k
@@ -52,6 +52,9 @@ if [ -n "$err" ]; then
 	exit 1
 fi
 echo "$now ok" > "$STAMP"
-[ "$radio" = enabled ] && notify "Wi‑Fi 驱动已自动重载" "固件发送队列卡住（通常是睡眠唤醒后），已复位，几秒内会自动重连。" \
-	|| notify "Wi‑Fi 驱动已自动重载" "固件发送队列卡住，驱动已复位；Wi‑Fi 开关按你之前的设置保持关闭。"
+if [ "$radio" = enabled ]; then
+	notify "Wi‑Fi 驱动已自动重载" "固件发送队列卡住（通常是睡眠唤醒后），已复位，几秒内会自动重连。"
+else
+	notify "Wi‑Fi 驱动已自动重载" "固件发送队列卡住，驱动已复位；Wi‑Fi 开关按你之前的设置保持关闭。"
+fi
 echo "reloaded (radio $radio, device back)"

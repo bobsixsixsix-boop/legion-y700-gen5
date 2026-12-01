@@ -54,10 +54,15 @@ b0=$(bright)
 hud0=$("${U[@]}" /home/user/.local/bin/y700-hud-toggle status 2>/dev/null)
 ab0=$("${U[@]}" systemctl --user is-active y700-autobright.service)
 pol0=$(tb323fu-ctl --json status 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin)["Refresh"]["Policy"])' 2>/dev/null)
+# 2026-11-20: kernel y22's policy 3 (touch, linux/kernel-y22/NOTES.md) goes by sysfs only: the helper knows off/manual/auto,
+# reports 3 as "auto", and its "refresh manual/auto" would leave policy 2 behind, saved for every boot
+RP=/sys/module/msm/parameters; kpol0=$(cat $RP/idle_refresh_policy 2>/dev/null); khz0=$(cat $RP/idle_refresh_hz 2>/dev/null)
+[ "$kpol0" = 3 ] && pol0=touch
 restore() {
 	thaw_apps
 	"${U[@]}" kscreen-doctor --dpms on >/dev/null 2>&1
 	[ "$pol0" = auto ] && tb323fu-ctl refresh auto >/dev/null 2>&1
+	[ "$pol0" = touch ] && { echo "$khz0" > $RP/idle_refresh_hz; echo 3 > $RP/idle_refresh_policy; }
 	setbright "$b0"
 	[ "$ab0" = active ] && "${U[@]}" systemctl --user start y700-autobright.service
 	[ -n "$hud0" ] && [ "$hud0" != off ] && "${U[@]}" /home/user/.local/bin/y700-hud-toggle "$hud0" >/dev/null 2>&1
@@ -89,6 +94,9 @@ fi
 if st H && [ "$pol0" = auto ]; then
 	tb323fu-ctl refresh manual 120 >/dev/null 2>&1;                     sample 8 "$SHORT" "H fixed 120 Hz, still"
 	tb323fu-ctl refresh auto >/dev/null 2>&1
+elif st H && [ "$pol0" = touch ]; then
+	echo 120 > $RP/idle_refresh_hz; echo 1 > $RP/idle_refresh_policy;   sample 8 "$SHORT" "H fixed 120 Hz, still"
+	echo "$khz0" > $RP/idle_refresh_hz; echo 3 > $RP/idle_refresh_policy
 fi
 if st I || st J; then "${U[@]}" kscreen-doctor --dpms off >/dev/null 2>&1; fi
 st I && sample 25 90 "I screen off (DPMS)"

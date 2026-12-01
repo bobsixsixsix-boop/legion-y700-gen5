@@ -21,6 +21,12 @@ static const char *CC = "fyi.y700.ControlCenter", *CC_PATH = "/ControlCenter";
 
 Shell::Shell(QObject *parent) : QObject(parent)
 {
+    // /proc/device-tree/compatible: NUL-separated strings, the board's own first
+    {
+        QFile dt(QStringLiteral("/proc/device-tree/compatible"));
+        if (dt.open(QIODevice::ReadOnly))
+            m_oledPanel = dt.readAll().split('\0').contains("lenovo,wuji");
+    }
     QDBusConnection::sessionBus().connect(CC, CC_PATH, CC, "openChanged", this, SLOT(onCcOpen(bool)));
     // openChanged(false) only comes from the control centre's hide(): one that dies with the curtain open (a crash
     // and its Restart=on-failure, its install.sh's restart) never sends it, and the new one starts closed without a
@@ -108,6 +114,15 @@ void Shell::ccCall(const char *method, const QVariantList &args)
     QDBusConnection::sessionBus().send(m);   // no reply wanted: a move must not wait for the sheet
 }
 
+void Shell::splitNext(bool left)
+{
+    QDBusMessage m = QDBusMessage::createMethodCall(QStringLiteral("org.kde.kglobalaccel"), QStringLiteral("/component/kwin"),
+                                                    QStringLiteral("org.kde.kglobalaccel.Component"), QStringLiteral("invokeShortcut"));
+    m << (left ? QStringLiteral("y700-split-next-left") : QStringLiteral("y700-split-next"));   // left: the new app goes left
+    // waited for (a few ms): the script must have the source before the target's window can come up
+    QDBusConnection::sessionBus().call(m, QDBus::Block, 500);
+}
+
 void Shell::pullBegin(const QString &side)
 {
     // "left" = the notification centre, "right" = the controls (the control centre's curtain, 2026-10-22)
@@ -164,6 +179,13 @@ void Shell::setOverlay(QWindow *win, bool overlay)
     if (!win) return;
     // LayerShellQt applies a layer change to a mapped surface (zwlr_layer_surface_v1.set_layer, protocol v2)
     LayerShellQt::Window::get(win)->setLayer(overlay ? LayerShellQt::Window::LayerOverlay : LayerShellQt::Window::LayerTop);
+}
+
+void Shell::setBottom(QWindow *win, bool bottom)
+{
+    if (!win) return;
+    LayerShellQt::Window::get(win)->setLayer(bottom ? LayerShellQt::Window::LayerBottom : LayerShellQt::Window::LayerTop);
+    qInfo("appgrid layer %s", bottom ? "bottom" : "top");
 }
 
 void Shell::setInput(QWindow *win, int x, int y, int w, int h)

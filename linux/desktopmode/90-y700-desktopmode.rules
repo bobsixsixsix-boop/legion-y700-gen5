@@ -1,0 +1,5 @@
+# y700-desktopmode (linux/desktopmode, README「桌面模式」): an input event node came or went, so a real mouse may
+# have come or gone. Only event nodes (one kick per node, not per inputN / mouseN / hidraw), and not the ones right
+# under devices/virtual/input (uinput: RustDesk, fcitx5-osk's helper, vtouch; never a real mouse). The switcher
+# reads udev's database itself after 2 s without a change, so the rule carries no device properties.
+ACTION=="add|remove", SUBSYSTEM=="input", KERNEL=="event*", DEVPATH!="/devices/virtual/input/*", RUN+="/usr/local/libexec/y700-desktopmode-kick"

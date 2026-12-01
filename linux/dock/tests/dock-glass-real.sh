@@ -11,7 +11,7 @@
 # the frames, frames.txt, strip.png (the dock band of the frames around the change, labelled with capseq's
 # sharpness of the whole band). Takes the screen for about 5 s: not while the tablet is in use. Root.
 set -u
-U=user; MODE=${1:-deskrecents}; N=${2:-90}; OUT=/home/$U/dock-blur/$MODE
+U=$(getent passwd 1000 | cut -d: -f1); MODE=${1:-deskrecents}; N=${2:-90}; OUT=/home/$U/dock-blur/$MODE
 RUN="sudo -u $U env XDG_RUNTIME_DIR=/run/user/1000 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus WAYLAND_DISPLAY=wayland-0 HOME=/home/$U"
 FT=/usr/local/bin/y700-ftouch
 CAP=/usr/local/share/y700-control-center/tests/capseq.py

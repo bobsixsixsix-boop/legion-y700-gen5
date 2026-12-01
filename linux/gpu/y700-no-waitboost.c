@@ -79,15 +79,25 @@ __attribute__((constructor)) static void init(void)
 {
 	const char *dir;
 	real_ioctl = (int (*)(int, unsigned long, ...))dlsym(RTLD_NEXT, "ioctl");
-	active = program_invocation_short_name && !strcmp(program_invocation_short_name, "chrome");
+	active = program_invocation_short_name &&
+	         (!strcmp(program_invocation_short_name, "chrome") ||
+	          !strcmp(program_invocation_short_name, "claude-desktop") ||
+	          !strcmp(program_invocation_short_name, "ChatGPT") ||
+	          !strcmp(program_invocation_short_name, "antigravity"));
 	dir = secure_getenv("XDG_RUNTIME_DIR");	/* NULL in setuid processes: never trust their environment */
 	if (active && dir && *dir) {
-		char path[256], c[2];
+		char path[256];
 		if (snprintf(path, sizeof path, "%s" CTL_NAME, dir) < (int)sizeof path) {
-			ctl_fd = open(path, O_RDWR | O_CREAT | O_CLOEXEC, 0666);
-			if (ctl_fd >= 0 && (pread(ctl_fd, c, 2, 0) != 2 || c[0] != 'Y') && pwrite(ctl_fd, "Y1", 2, 0) != 2) {
-				close(ctl_fd);
-				ctl_fd = -1;
+			/* Only initialize "Y1" when creating exclusively so a newly spawned Chrome
+			   subprocess never clobbers a concurrent `printf Y0 > ...` truncation back to Y1. */
+			ctl_fd = open(path, O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+			if (ctl_fd >= 0) {
+				if (pwrite(ctl_fd, "Y1", 2, 0) != 2) {
+					close(ctl_fd);
+					ctl_fd = -1;
+				}
+			} else if (errno == EEXIST) {
+				ctl_fd = open(path, O_RDONLY | O_CLOEXEC);
 			}
 		}
 	}

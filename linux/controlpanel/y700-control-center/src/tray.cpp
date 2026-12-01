@@ -656,6 +656,7 @@ void Tray::rebuild()
         it->shown = nth > 1 ? QStringLiteral("%1 %2").arg(l).arg(nth) : l;
         QVariantMap m;
         m[QStringLiteral("key")] = it->key;
+        m[QStringLiteral("id")] = it->id;
         m[QStringLiteral("label")] = it->shown;
         m[QStringLiteral("icon")] = it->hasIcon ? QStringLiteral("image://sni/%1/%2").arg(it->n).arg(it->rev) : QString();
         m[QStringLiteral("attention")] = it->status == QLatin1String("NeedsAttention");

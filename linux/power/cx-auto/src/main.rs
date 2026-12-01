@@ -289,7 +289,14 @@ fn run() -> i32 {
         "--disable" => {
             put_durable(DISABLED, &format!("{} the owner: y700-cx-auto --disable\n", now_str()));
             println!("cx-auto disabled (a running daemon disarms within {POLL_S} s)");
-            close_left_open("--disable");
+            // Only touch the hardware knobs directly if no live daemon holds LOCK; otherwise
+            // close_left_open() could race Cx::arm() and clear AOSS votes while ACO/ASO stay on (E3c).
+            let locked = OpenOptions::new().create(true).write(true).open(LOCK).ok().filter(|f| {
+                unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) == 0 }
+            });
+            if locked.is_some() {
+                close_left_open("--disable");
+            }
             return 0;
         }
         "--disarm" => {
@@ -376,10 +383,12 @@ fn run() -> i32 {
         let disabled = force_disabled || Path::new(DISABLED).exists();
         if !off {
             off_since = None;
+            charger_at = -1e9;
             hold = false;
             blocked = None;
         } else if off_since.is_none() {
             off_since = Some(now);
+            charger_at = -1e9;
         }
         let off_for = off_since.map_or(0.0, |t| now - t);
         // the battery status: only once the displays have been off for ARM_DELAY_S, then at most every CHARGER_EVERY_S

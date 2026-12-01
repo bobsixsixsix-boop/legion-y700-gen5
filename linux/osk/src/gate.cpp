@@ -316,9 +316,11 @@ void Gate::onEvent(const QString &json)
     const bool enabled = kind.endsWith(QLatin1String("-enabled"));
     if (kind == QLatin1String("focus")) {
         m_textWid = wid;
+        m_textWin = e.value(QStringLiteral("win")).toString();
         for (Down &d : m_down) d.activated = true;     // this touch moved the focus: an activation
     } else if (!wid.isEmpty()) {
         m_textWid = wid;
+        m_textWin = e.value(QStringLiteral("win")).toString();
     }
     if (kind == QLatin1String("im-active")) {
         m_imActiveAt = now;

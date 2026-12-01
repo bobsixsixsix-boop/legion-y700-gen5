@@ -8,7 +8,7 @@
 # Root; nothing touches the screen, but each of the bed's three taps on the pill is one real haptic tick (the bed's
 # control centre opens the motors): run it with the screen off. About a minute.
 set -u
-HERE=$(cd "$(dirname "$0")" && pwd); U=user; OUT=${1:-/home/$U/battcap}
+HERE=$(cd "$(dirname "$0")" && pwd); U=$(getent passwd 1000 | cut -d: -f1); OUT=${1:-/home/$U/battcap}
 CC=$(readlink -f "${SB_CC:-/usr/local/bin/y700-control-center}")
 [ -x /usr/local/bin/y700-battery ] || { echo "SBBED_FAIL: no /usr/local/bin/y700-battery (linux/power/battery/install-entry.sh)"; exit 1; }
 D=$(mktemp -d /tmp/y700-battcap-XXXXXX)

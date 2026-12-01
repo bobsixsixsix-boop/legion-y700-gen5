@@ -73,7 +73,7 @@ echo "vp9-hidden-check: mode=$mode kernel=$kr"
 die() { echo "FAIL  $*"; echo "vp9-hidden-check: FAIL"; exit 1; }
 [ $mok = 0 ] || die "cannot tell the kernel's NOSHOW mode ($why): set IRIS_NOSHOW_MODE=gray|errts|recycle"
 [ -s $CLIP ] || die "missing $CLIP (run /root/vaapi-check.sh once, it generates it)"
-[ -z "$DRV" ] || [ -s "$DRV/v4l2_drv_video.so" ] || die "no v4l2_drv_video.so in $DRV"
+[ -z "$DRV" ] || [ -s "$DRV/qcom_drv_video.so" ] || [ -s "$DRV/v4l2_drv_video.so" ] || die "no qcom_drv_video.so or v4l2_drv_video.so in $DRV"
 for f in error-completion.c surface-storage.cpp; do
 	[ -s $SRC/$f ] || die "missing $SRC/$f (upstream moved its test shims: update this script)"
 done
@@ -172,7 +172,10 @@ fail=0
 run() {   # run <case> <clip> [VAR=value ...]: decode as the desktop user, then set rc ms frames gray noshow nopic empty tmo
 	local name=$1 in=$2; shift 2
 	local e=(XDG_RUNTIME_DIR=/run/user/$uid IRIS_VAAPI_DEBUG=1)
-	[ -z "$DRV" ] || e+=(LIBVA_DRIVER_NAME=v4l2 LIBVA_DRIVERS_PATH=$DRV)
+	if [ -n "$DRV" ]; then
+		if [ -s "$DRV/qcom_drv_video.so" ]; then e+=(LIBVA_DRIVER_NAME=qcom LIBVA_DRIVERS_PATH=$DRV)
+		else e+=(LIBVA_DRIVER_NAME=v4l2 LIBVA_DRIVERS_PATH=$DRV); fi
+	fi
 	local t0=$(date +%s%N)
 	runuser -u $u -- timeout 60 env "${e[@]}" "$@" ffmpeg -hide_banner -nostdin -hwaccel vaapi \
 		-hwaccel_device /dev/dri/renderD128 -hwaccel_output_format vaapi -i $in -vf hwdownload,format=nv12 \

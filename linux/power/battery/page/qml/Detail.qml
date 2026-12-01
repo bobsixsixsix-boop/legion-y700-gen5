@@ -88,13 +88,11 @@ Item {
                     x: -12
                     width: backText.implicitWidth + 24
                     height: 56
-                    scale: backTap.pressed ? 0.96 : 1
-                    Behavior on scale {
-                        NumberAnimation { duration: 160; easing.type: Easing.Bezier; easing.bezierCurve: [0.23, 1, 0.32, 1, 1, 1] }
-                    }
+                    scale: backTap.pressed ? 0.97 : 1
+                    Press on scale {}
                     Rectangle {
                         anchors.fill: parent
-                        radius: 4
+                        radius: 12
                         color: Qt.rgba(1, 1, 1, backTap.pressed ? 0.06 : 0)
                     }
                     Text {

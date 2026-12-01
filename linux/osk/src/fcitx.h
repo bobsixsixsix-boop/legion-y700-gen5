@@ -91,12 +91,29 @@ private:
     void realKey(quint16 code, bool shift);   // a real key (with Shift) through key-helper
     void stagedCombo(const QList<QPair<quint16, bool>> &down, const QList<quint16> &codes,
                      const QList<QPair<quint16, bool>> &up, const QStringList &after);
+    void pumpStaged();
+    void releaseHeldCombo(quint64 gen);
     bool icFocused();                         // does fcitx5 have a focused input context (addon HasFocus)
     static QString charKeyName(QChar c);
     void probeCommit();
     void queryIM();
     bool inHelperEcho() const { return m_helperClock.isValid() && m_helperClock.elapsed() < 450; }
     bool takeModeEcho();                  // the one Show fcitx5 answers enterOnScreenMode() with
+
+    struct StagedOp {
+        enum Kind { Combo, PlainKey, Commit } kind = Combo;
+        QList<QPair<quint16, bool>> down, up;
+        QList<quint16> codes;
+        QStringList after;
+        QString text;
+    };
+    QList<StagedOp> m_stagedQueue;
+    bool m_comboBusy = false;
+    bool m_comboReady = false;            // held modifiers are down and VK backend is ready
+    QList<QPair<quint16, bool>> m_heldDown, m_heldUp;
+    QStringList m_heldAfter;
+    quint64 m_comboGen = 0;               // incremented on requestHide() to cancel in-flight timers
+    quint64 m_releaseSeq = 0;             // bumped when coalescing same-modifier combos (e.g. Shift+arrow drag)
 
     QString m_im;
     QString m_rememberedIM;               // last IM the owner picked (QSettings im/last), restored after fcitx5 restarts

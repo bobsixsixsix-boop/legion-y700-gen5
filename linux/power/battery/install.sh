@@ -114,7 +114,8 @@ install_page() {
 	command -v cmake >/dev/null || { echo "cmake missing (apt install cmake: ask the owner first)" >&2; exit 2; }
 	dpkg -s qt6-declarative-dev >/dev/null 2>&1 || { echo "qt6-declarative-dev missing (apt install qt6-declarative-dev: ask the owner first)" >&2; exit 2; }
 	for f in report/y700-battery-report report/y700_battery/cli.py report/tests rules.json coeffs-v1.json \
-		page/CMakeLists.txt page/src/main.cpp page/src/report.cpp page/src/report.h page/qml/Main.qml; do
+		page/CMakeLists.txt page/src/main.cpp page/src/report.cpp page/src/report.h page/qml/Main.qml \
+		page/tests/motion-test.sh page/tests/motion/tst_page.qml; do
 		[ -e "$HERE/$f" ] || { echo "no $f next to $0" >&2; exit 2; }
 	done
 	local bat=$HERE/../../dock/tests/batpage
@@ -129,7 +130,7 @@ install_page() {
 		[ -f "$qml/$m/qmldir" ] || { echo "QML module $m missing under $qml (the page imports it; ask the owner before apt)" >&2; exit 2; }
 	done
 	find "$HERE/report" "$HERE/page" -type f \( -name '*.py' -o -name '*.json' -o -name '*.cpp' -o -name '*.h' \
-		-o -name '*.qml' -o -name '*.js' -o -name CMakeLists.txt -o -name y700-battery-report \) \
+		-o -name '*.qml' -o -name '*.js' -o -name '*.sh' -o -name CMakeLists.txt -o -name y700-battery-report \) \
 		-exec python3 -c "$UNCR" {} +
 	python3 -c "$UNCR" "$HERE"/coeffs-v*.json "$HERE/rules.json"
 
@@ -143,8 +144,12 @@ install_page() {
 
 	# the page, built in a root-owned copy (as the recorder is): sources replaced, the build directory kept
 	install -d $PSRC
-	rm -rf $PSRC/src $PSRC/qml $PSRC/CMakeLists.txt
+	rm -rf $PSRC/src $PSRC/qml $PSRC/CMakeLists.txt $PSRC/tests
 	cp -r "$HERE/page/CMakeLists.txt" "$HERE/page/src" "$HERE/page/qml" $PSRC/
+	# the look-and-motion self-check reads these sources once the page is installed (below, and y700-checklist's
+	# rerun hint): only its two pieces, not the bed of page/tests/CMakeLists.txt
+	install -d $PSRC/tests
+	cp -r "$HERE/page/tests/motion-test.sh" "$HERE/page/tests/motion" $PSRC/tests/
 	cmake -S $PSRC -B $PSRC/build -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr/local >/dev/null
 	cmake --build $PSRC/build -j8
 
@@ -205,6 +210,10 @@ else:
              "%.1f MiB" % (lb / 1048576) if isinstance(lb, (int, float)) else "?"))' || true
 	echo "report run on the tablet: $(( (t1 - t0) / 1000000 )) ms wall as $U (sudo and python start-up included; target < 1500 ms on 40 days)"
 	[ $rc = 0 ] || echo "the report exited $rc (stderr in $PSRC/build/report.err); the page is installed and shows its error" >&2
+	# the page's look and motion numbers (page/tests/motion-test.sh: offscreen, about 15 s) on the sources just built;
+	# its verdict is stamped with the page now installed, for y700-checklist. Shown, not a gate: the page works either way
+	echo "--- page look and motion self-check"
+	sh $PSRC/tests/motion-test.sh || true
 	echo "entry not switched: bash install-entry.sh switches it (DESIGN.md section 9 step 7)"
 	echo "PAGE_INSTALL_OK $(sha256sum $PAGE | cut -c1-16)"
 }

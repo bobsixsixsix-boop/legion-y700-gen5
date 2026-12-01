@@ -16,11 +16,13 @@
 #include <QDBusPendingReply>
 #include <QDBusVariant>
 #include <QDebug>
+#include <QFileInfo>
 #include <QPainterPath>
 #include <QProcess>
 #include <QQuickWindow>
 #include <QRegion>
 #include <QScreen>
+#include <QStandardPaths>
 #include <QTextBoundaryFinder>
 #include <QTimer>
 
@@ -96,7 +98,8 @@ bool OskBusObject::handleMessage(const QDBusMessage &msg, const QDBusConnection 
         if (member == QLatin1String("Show")) { m_osk->showRequest(false); return reply(); }
         if (member == QLatin1String("show")) { m_osk->show(false); return reply(); }
         if (member == QLatin1String("ForceShow")) { m_osk->show(true); return reply(); }
-        if (member == QLatin1String("Hide") || member == QLatin1String("ForceHide") || member == QLatin1String("hide")) { m_osk->hide(true); return reply(); }
+        if (member == QLatin1String("Hide") || member == QLatin1String("ForceHide")) { m_osk->hide(true); return reply(); }
+        if (member == QLatin1String("hide")) { m_osk->hideKeyboard(); return reply(); }
         if (member == QLatin1String("debug") && iface == OWN_IF)
             return reply({ m_osk->debug(msg.arguments().value(0).toString(), msg.arguments().value(1).toString()) });
         if (member == QLatin1String("toggle")) { m_osk->shown() ? m_osk->hideKeyboard() : m_osk->show(true); return reply(); }
@@ -205,7 +208,13 @@ bool Osk::claimBus()
     }
     // The keyboard comes up for taps on text fields only (Gate, fed by the y700_oskgate KWin effect)
     m_gate = new Gate(this);
-    connect(m_gate, &Gate::showWanted, this, [this] { show(false); });
+    connect(m_gate, &Gate::showWanted, this, [this] {
+        if (!m_shown && autoShowOff()) {
+            m_gate->note(QStringLiteral("tap-confirmed show held back: y700-osk.noauto (a real keyboard or the desktop mode)"));
+            return;
+        }
+        show(false);
+    });
     connect(m_gate, &Gate::touchEnded, this, &Osk::x11TouchEnded);
     // fcitx5 into on-screen mode once the gate guards its Shows (they no longer bring the keyboard up by
     // themselves): only then does an X11 client's field reach x11Decide() before a Wayland field did
@@ -283,7 +292,28 @@ int Osk::screenWidth() const { return m_win && m_win->screen() ? m_win->screen()
 int Osk::screenHeight() const { return m_win && m_win->screen() ? m_win->screen()->geometry().height() : 1003; }
 
 void Osk::key(const QString &name) { if (m_preview) return; m_fcitx->key(name); }
-void Osk::keyCombo(const QString &name, const QStringList &mods) { if (m_preview) return; m_fcitx->keyCombo(name, mods); }
+// the edit panel's select all / cut / copy / paste are Ctrl+A/X/C/V; a terminal takes those for the shell (Ctrl+C
+// interrupts) and has them on Ctrl+Shift instead
+static bool terminal(const QString &win)
+{
+    static const QStringList apps{ QStringLiteral("org.kde.konsole"), QStringLiteral("org.kde.yakuake"),
+                                   QStringLiteral("org.gnome.Terminal"), QStringLiteral("org.gnome.Ptyxis"),
+                                   QStringLiteral("org.gnome.Console"), QStringLiteral("kitty"), QStringLiteral("foot"),
+                                   QStringLiteral("Alacritty"), QStringLiteral("org.wezfurlong.wezterm"), QStringLiteral("xterm") };
+    const QString cls = win.section(QLatin1Char('|'), 0, 0);
+    return apps.contains(cls, Qt::CaseInsensitive);
+}
+
+void Osk::keyCombo(const QString &name, const QStringList &mods)
+{
+    if (m_preview) return;
+    if (m_gate && mods == QStringList{ QStringLiteral("Control") } && QStringLiteral("cv").contains(name) && name.size() == 1
+        && terminal(m_gate->textWin())) {
+        m_fcitx->keyCombo(name, { QStringLiteral("Control"), QStringLiteral("Shift") });
+        return;
+    }
+    m_fcitx->keyCombo(name, mods);
+}
 void Osk::commit(const QString &text) { if (m_preview) return; m_fcitx->commit(text); }
 void Osk::selectCandidate(int index) { if (m_preview) return; m_fcitx->selectCandidate(index); }
 void Osk::setZh(bool zh) { m_fcitx->setCurrentIM(zh ? QStringLiteral("rime") : QStringLiteral("keyboard-us")); }
@@ -296,7 +326,7 @@ void Osk::prevPage() { if (!m_preview && m_hasPrev) m_fcitx->page(false); }
 
 void Osk::click(int kind)
 {
-    if (!m_sound->available()) return;
+    if (!m_sound->available() || m_sound->volume() <= 0) return;
     m_sound->setActive(true);
     m_sound->play(kind);
     m_soundIdle->start();
@@ -378,6 +408,11 @@ void Osk::show(bool force, bool fromFcitx)
 void Osk::showRequest(bool fromFcitx)
 {
     if (fromFcitx) m_fcitxLastHide = false;
+    if (!m_shown && autoShowOff()) {
+        if (m_gate) m_gate->note(fromFcitx ? QStringLiteral("fcitx5 Show held back: y700-osk.noauto")
+                                           : QStringLiteral("launcher Show held back: y700-osk.noauto"));
+        return;
+    }
     if (m_preview || !m_gate || !m_gate->alive()) {
         show(false, fromFcitx);
         return;
@@ -518,6 +553,18 @@ bool Osk::x11Pending() const
     return t.down() && t.win.endsWith(QLatin1Char('|')) && m_gate->managed(t.wid) == 1 && now - t.downAt < X11_GIVE_UP_MS;
 }
 
+// y700-desktopmode (linux/desktopmode, 11-24): while a real keyboard is connected or the desktop mode is on,
+// the switcher keeps $XDG_RUNTIME_DIR/y700-osk.noauto and nothing brings the keyboard up by itself (the
+// owner: 「只连键盘只关屏幕键盘自动弹」). Only the automatic ways are held back (the gate's tap verdict, the
+// launcher's and fcitx5's Shows): toggle, ForceShow (the control centre's tile, the pad's X) and the CLI's
+// show still work, and a keyboard already up stays up through focus hops. One stat per show request.
+// Not KWin's VirtualKeyboard enabled=false: that stops the input method process, fcitx5 with it.
+bool Osk::autoShowOff() const
+{
+    static const QString flag = QStandardPaths::writableLocation(QStandardPaths::RuntimeLocation) + QStringLiteral("/y700-osk.noauto");
+    return QFileInfo::exists(flag);
+}
+
 void Osk::hide(bool immediate)
 {
     Q_UNUSED(immediate)
@@ -528,6 +575,11 @@ void Osk::hide(bool immediate)
     m_voice->discard();         // before cancel(), which would toast "recognising" for what is still in flight
     m_voice->cancel();
     emit shownChanged();        // QML slides out, then calls hideDone()
+    // Backstop if QML's slide-out animation never fires onYChanged (fast show->hide before first frame,
+    // or Wayland frame callbacks stalled while DPMS is off).
+    QTimer::singleShot(320, this, [this] {
+        if (!m_shown && m_win && m_win->isVisible()) hideDone();
+    });
 }
 
 void Osk::hideKeyboard()

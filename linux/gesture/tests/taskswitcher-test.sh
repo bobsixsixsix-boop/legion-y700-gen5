@@ -126,7 +126,7 @@ flick() { send "drag $X $Y0 $X $((Y0 - 320)) 90 6"; sleep 1.2; }
 card_up() { send "drag $X $((H / 2)) $X $((H / 2 - 420)) 200 10"; sleep "${1:-1.5}"; }
 # a FAIL prints what happened since the previous check: window activations and minimize changes (from the
 # y700-tsdiag script, loaded for the whole run) and the switcher's own log lines (10-21: the first hold
-# failed in 2 of 4 runs and the reason could not be told afterwards)
+# failed in 2 of 4 runs and the reason could not be told afterwards; 11-13: why, see the warm-up below)
 lastcheck=$(date '+%Y-%m-%d %H:%M:%S.%N' | cut -c1-23)
 is() {   # $1 name, $2 got, $3 expected
     if [ "$2" = "$3" ]; then echo "PASS  $1"; else
@@ -146,6 +146,12 @@ did=$("${U[@]}" busctl --user call org.kde.KWin /Scripting org.kde.kwin.Scriptin
 
 konsole_up
 [ -n "$(win "$PID" 'out(w.resourceClass)')" ] || { echo "test Konsole not found (pid $PID)"; exit 1; }
+# warm-up (11-13): the first touch sequence on the vtouch device this run just created is cut short. The
+# switcher got no position after the 4th or 5th of the hold's moves (190 / 220 px, ~150 ms in) and then the
+# end, so it took the swipe for a flick home: 3 runs of 3 after the reboot, 15 s after waking the screen too.
+# With this one drag on the test Konsole first (mid-screen, so no edge and no cards): ALL PASS. A real finger
+# is on the panel's own device, which is not created anew. Where in KWin / libinput it is cut: not traced
+card_up 1
 lastcheck=$(date '+%Y-%m-%d %H:%M:%S.%N' | cut -c1-23)
 
 hold 300 500 600;               is "swipe up and hold over a fullscreen window: cards open" "$(active)" true

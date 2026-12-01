@@ -17,7 +17,7 @@ qt_standard_project_setup(REQUIRES 6.5)
 qt_add_executable(y700-battery-page src/main.cpp src/report.cpp src/report.h)
 
 set(PAGE_QML qml/Main.qml qml/Segmented.qml qml/Summary.qml qml/Chart.qml qml/Composition.qml qml/UsageList.qml
-    qml/UsageRow.qml qml/Detail.qml qml/Fmt.js)
+    qml/UsageRow.qml qml/Detail.qml qml/Press.qml qml/Fmt.js)
 # The sources sit in qml/, but in the module every file goes at its root, next to the generated qmldir
 # (qrc:/qt/qml/Y700/BatteryPage/Main.qml): the files then see each other through the implicit import of their own
 # directory, which is the module's, and `import "Fmt.js" as Fmt` resolves beside them. Kept in qml/ they would land in

@@ -11,7 +11,7 @@
 # asks for a rerun rather than certifying a file that was never exercised.
 # Root; nothing touches the screen, so it can run while the tablet is in use. About two minutes.
 set -u
-HERE=$(cd "$(dirname "$0")" && pwd); U=user; OUT=${1:-/home/$U/pill-drag}
+HERE=$(cd "$(dirname "$0")" && pwd); U=$(getent passwd 1000 | cut -d: -f1); OUT=${1:-/home/$U/pill-drag}
 CC=${SB_CC:-/usr/local/bin/y700-control-center}
 QML=$(dirname "$(dirname "$(readlink -f "$CC")")")/share/y700-control-center/qml/Pill.qml
 h=$(sha256sum "$QML" 2>/dev/null | cut -c1-12)

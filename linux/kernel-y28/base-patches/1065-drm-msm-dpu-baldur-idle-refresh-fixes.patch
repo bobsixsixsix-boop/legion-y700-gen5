@@ -1,0 +1,138 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: y700 workspace <y700-kbuild@localhost>
+Date: Sun, 29 Nov 2026 05:01:00 +0900
+Subject: [PATCH] drm/msm/dpu: baldur: fix idle refresh races and seamless VFP base update
+
+Fix five issues in baldur idle_refresh (patches 1061, 1062, 0216):
+1. dpu_encoder_update_vfp(): update idle_refresh_base_mode/vt, reset
+   idle_refresh_pic, and re-arm idle_refresh_work BEFORE the early return
+   when cached_mode.vtotal already equals mode->vtotal (e.g. a seamless
+   120->60 mode switch while idle_refresh had already stretched to 60 Hz).
+2. Order idle_refresh_touch_ev writes before atomic_inc(&idle_refresh_touching)
+   with smp_wmb() and pair with atomic_read_acquire() on ARM64.
+3. Always clear ih->down and decrement idle_refresh_touching on BTN_TOUCH
+   release even if idle_refresh_policy != 3 or idle_refresh_input == 0.
+4. On a fresh BTN_TOUCH down transition, kick idle_refresh_work even if
+   idle_refresh_live_vt still equals base_vt to close the work_fn race.
+5. In dpu_encoder_idle_refresh_slowest_hz(), fall back to 30 Hz when
+   idle_refresh_min_hz is 0 so 0216 timeout bounds are never disabled.
+---
+ drivers/gpu/drm/msm/disp/dpu1/dpu_encoder.c | 47 ++++++++++++++++++---
+ 1 file changed, 41 insertions(+), 6 deletions(-)
+
+diff --git a/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder.c b/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder.c
+index d7219f66f..000000000 100644
+--- a/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder.c
++++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder.c
+@@ -2320,14 +2320,16 @@ u32 dpu_encoder_idle_refresh_live_vtotal(struct drm_encoder *drm_enc)
+ unsigned int dpu_encoder_idle_refresh_slowest_hz(struct drm_encoder *drm_enc)
+ {
+ 	struct dpu_encoder_virt *dpu_enc = to_dpu_encoder_virt(drm_enc);
++	unsigned int min_hz;
+ 	u32 live;
+ 
+ 	if (dpu_enc != READ_ONCE(idle_refresh_enc))
+ 		return 0;
+ 	live = READ_ONCE(dpu_enc->idle_refresh_live_vt);
+ 	if (!live || (!READ_ONCE(idle_refresh_policy) && live == dpu_enc->idle_refresh_base_vt))
+ 		return 0;
+-	return READ_ONCE(idle_refresh_min_hz);
++	min_hz = READ_ONCE(idle_refresh_min_hz);
++	return min_hz ? min_hz : 30;
+ }
+ 
+ /* @base with the vertical front porch stretched to @vtotal lines */
+@@ -2455,9 +2457,9 @@ static u32 idle_refresh_target(struct dpu_encoder_virt *e,
+ 		if (kick)
+ 			idle_refresh_pic_kick(e, hz);
+ 		kicked = kick ? now : e->idle_refresh_last_kick;
+-		last = READ_ONCE(idle_refresh_touch_ev);
+-		if (atomic_read(&idle_refresh_touching) > 0 &&
+-		    time_before(now, last + IDLE_REFRESH_TOUCH_STUCK)) {
++		if (atomic_read_acquire(&idle_refresh_touching) > 0 &&
++		    time_before(now, (last = READ_ONCE(idle_refresh_touch_ev)) +
++				IDLE_REFRESH_TOUCH_STUCK)) {
+ 			idle_refresh_pic_used();
+ 			*next = last + IDLE_REFRESH_TOUCH_STUCK - now;
+ 			return base->vtotal;	/* touched */
+@@ -2701,13 +2703,17 @@ static void idle_refresh_touch_up(void)
+ static void idle_refresh_touch_event(struct dpu_encoder_virt *e, struct idle_refresh_handle *ih,
+ 				     unsigned int type, unsigned int code, int value)
+ {
++	bool fresh_down = false;
++
+ 	if (ih->touch) {
+ 		if (type == EV_KEY && code == BTN_TOUCH) {
+ 			if (value && !ih->down) {
+ 				ih->down = true;
+ 				WRITE_ONCE(idle_refresh_touch_ev, jiffies);
++				smp_wmb();
+ 				atomic_inc(&idle_refresh_touching);
+ 				idle_refresh_cnt.touch++;
++				fresh_down = true;
+ 			} else if (!value && ih->down) {
+ 				ih->down = false;
+ 				atomic_dec(&idle_refresh_touching);
+@@ -2728,7 +2734,7 @@ static void idle_refresh_touch_event(struct dpu_encoder_virt *e, struct idle_ref
+ 		if (ih->pad)
+ 			WRITE_ONCE(idle_refresh_pad_ev, jiffies);
+ 	}
+-	if (READ_ONCE(e->idle_refresh_live_vt) != e->idle_refresh_base_vt) {
++	if (fresh_down || READ_ONCE(e->idle_refresh_live_vt) != e->idle_refresh_base_vt) {
+ 		idle_refresh_cnt.input_kick++;
+ 		mod_delayed_work(system_highpri_wq, &e->idle_refresh_work, 0);
+ 	}
+@@ -2737,13 +2743,22 @@ static void idle_refresh_touch_event(struct dpu_encoder_virt *e, struct idle_ref
+ static void idle_refresh_input_event(struct input_handle *handle, unsigned int type,
+ 			     unsigned int code, int value)
+ {
++	struct idle_refresh_handle *ih = container_of(handle, struct idle_refresh_handle, handle);
+ 	struct dpu_encoder_virt *e = READ_ONCE(idle_refresh_enc);
+ 	int policy = READ_ONCE(idle_refresh_policy);
+ 
++	if (ih->touch && type == EV_KEY && code == BTN_TOUCH && !value && ih->down) {
++		ih->down = false;
++		atomic_dec(&idle_refresh_touching);
++		if (e && idle_refresh_input && policy == 3)
++			idle_refresh_touch_up();
++		return;
++	}
++
+ 	if (!e || !idle_refresh_input)
+ 		return;
+ 	if (policy == 3) {
+-		idle_refresh_touch_event(e, container_of(handle, struct idle_refresh_handle, handle),
++		idle_refresh_touch_event(e, ih,
+ 					 type, code, value);
+ 		return;
+ 	}
+@@ -2934,8 +2949,7 @@ static void dpu_encoder_update_vfp(struct drm_encoder *drm_enc)
+ 		return;
+ 	}
+ 
+-	if (dpu_enc->phys_encs[0]->cached_mode.vtotal == mode->vtotal ||
+-	    dpu_enc->disp_info.intf_type != INTF_DSI)
++	if (dpu_enc->disp_info.intf_type != INTF_DSI)
+ 		return;
+ 	/* idle refresh: a real VFP-only mode change resets the idle base */
+ 	if (dpu_enc == READ_ONCE(idle_refresh_enc)) {
+@@ -2943,7 +2957,17 @@ static void dpu_encoder_update_vfp(struct drm_encoder *drm_enc)
+ 		dpu_enc->idle_refresh_base_vt = mode->vtotal;
+ 		WRITE_ONCE(dpu_enc->idle_refresh_live_vt, mode->vtotal);
+ 		dpu_enc->idle_refresh_last_kick = jiffies;
++		idle_refresh_pic.fast = false;
++		idle_refresh_pic.probing = false;
++		idle_refresh_pic.vt = 0;
++		idle_refresh_pic_used();
++		if (READ_ONCE(idle_refresh_policy))
++			mod_delayed_work(system_highpri_wq, &dpu_enc->idle_refresh_work,
++					 msecs_to_jiffies(idle_refresh_ms60));
+ 	}
++
++	if (dpu_enc->phys_encs[0]->cached_mode.vtotal == mode->vtotal)
++		return;
+ 
+ 	DPU_DEBUG_ENC(dpu_enc, "seamless vtotal %d -> %d\n",
+ 		      dpu_enc->phys_encs[0]->cached_mode.vtotal, mode->vtotal);
+-- 
+2.43.0

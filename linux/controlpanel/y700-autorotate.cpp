@@ -9,6 +9,7 @@
 #include <KScreen/Config>
 #include <KScreen/Output>
 #include <QGuiApplication>
+#include <QTimer>
 #include <cstdio>
 #include <cstring>
 
@@ -34,18 +35,25 @@ int main(int argc, char **argv)
     else if (strcmp(want, "status")) { fprintf(stderr, "usage: y700-autorotate [status|never|tablet|always]\n"); return 2; }
     const bool set = strcmp(want, "status") != 0;
 
+    QTimer::singleShot(3000, &app, [&] {
+        fprintf(stderr, "y700-autorotate: timed out waiting for KScreen\n");
+        app.exit(1);
+    });
+
     auto *op = new KScreen::GetConfigOperation();
     QObject::connect(op, &KScreen::ConfigOperation::finished, &app, [&](KScreen::ConfigOperation *o) {
         if (o->hasError()) { fprintf(stderr, "%s\n", qPrintable(o->errorString())); app.exit(1); return; }
         KScreen::ConfigPtr cfg = static_cast<KScreen::GetConfigOperation *>(o)->config();
+        bool matched = false;
         for (const KScreen::OutputPtr &out : cfg->outputs()) {
             if (!out->isEnabled()) continue;
             // only the built-in panel follows the accelerometer; an external monitor keeps its own policy
             if (set && out->type() != KScreen::Output::Panel) continue;
-            if (set) out->setAutoRotatePolicy(policy);
+            if (set) { out->setAutoRotatePolicy(policy); matched = true; }
             else printf("%s %s\n", qPrintable(out->name()), policyName(out->autoRotatePolicy()));
         }
         if (!set) { app.exit(0); return; }
+        if (!matched) { fprintf(stderr, "no enabled internal panel output\n"); app.exit(1); return; }
         auto *sop = new KScreen::SetConfigOperation(cfg);
         QObject::connect(sop, &KScreen::ConfigOperation::finished, &app, [&](KScreen::ConfigOperation *s) {
             if (s->hasError()) { fprintf(stderr, "%s\n", qPrintable(s->errorString())); app.exit(1); return; }

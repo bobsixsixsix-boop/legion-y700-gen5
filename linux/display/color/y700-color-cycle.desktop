@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=屏幕配色
+Comment=点一下换下一个配色方案（原样、A 自然、B 冷白、C 鲜艳、D 深邃）
+Exec=/usr/local/bin/y700-color-cycle
+Icon=color-management
+Terminal=false
+Categories=Settings;HardwareSettings;

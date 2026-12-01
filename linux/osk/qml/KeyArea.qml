@@ -20,16 +20,16 @@ Item {
 
     // ---- tunables (design px, vivo values) ----
     readonly property int tAlts: 400
-    readonly property int tSpace: 250
+    readonly property int tSpace: 420
     readonly property int tDelete: 400
-    readonly property int tEnter: 200
+    readonly property int tEnter: 380
     readonly property int tLang: 400
     readonly property real flickDy: 24 * u
     // one update moving a contact this far (~0.65 key row) is not a finger sliding but the panel carrying
     // a contact over from the lifting finger to the next one (see move())
     readonly property real jumpDist: 48 * u
-    readonly property real cursorDx: 27 * u
-    readonly property real cursorStep: 14 * u
+    readonly property real cursorDx: 18 * u
+    readonly property real cursorStep: 22 * u
 
     readonly property real sx: width / rowsInfo.cw
     readonly property real sy: keyH / rowsInfo.ch
@@ -52,16 +52,27 @@ Item {
             u: area.u; fs: area.fs; zh: area.kb.zh; lang: area.kb.lang; shift: area.kb.shift
             opacity: area.cursorMode && modelData.t !== "space" ? 0.22 : 1
             cursorTint: area.cursorMode && modelData.t === "space"     // the space bar turns into a blue cursor strip
-            Behavior on opacity { NumberAnimation { duration: 150 } }
+            Behavior on opacity { NumberAnimation { duration: 150; easing.type: Easing.OutCubic } }
         }
     }
 
     function keyAt(x, y) {
+        var best = null, bestD2 = (18 * u) * (18 * u)
         for (var i = 0; i < rep.count; i++) {
             var it = rep.itemAt(i)
-            if (it && x >= it.x && x < it.x + it.width && y >= it.y && y < it.y + it.height) return it
+            if (!it) continue
+            if (x >= it.x && x < it.x + it.width && y >= it.y && y < it.y + it.height) return it
+            // Bounded Voronoi fallback: catches taps landing in the 8-13 px gutters between keys
+            // without pulling taps from the center void of split mode.
+            var cx = Math.max(it.x, Math.min(x, it.x + it.width))
+            var cy = Math.max(it.y, Math.min(y, it.y + it.height))
+            var d2 = (x - cx) * (x - cx) + (y - cy) * (y - cy)
+            if (d2 < bestD2) { bestD2 = d2; best = it }
         }
-        return null
+        return best
+    }
+    function nearKey(it, x, y, pad) {
+        return alive(it) && x >= it.x - pad && x <= it.x + it.width + pad && y >= it.y - pad && y <= it.y + it.height + pad
     }
     function keyByName(k) {
         for (var i = 0; i < rep.count; i++) { var it = rep.itemAt(i); if (it && it.def.k === k) return it }
@@ -114,7 +125,7 @@ Item {
         // owner 2026-10-15: "打字快一点会误触一个分号"), or the second letter was lost. Reproduced with
         // the virtual finger (tests/vtouch.py: down n, move j, up -> ';'). A real flick moves a few px
         // per update. Lift the first finger as a plain tap, then press where the contact landed.
-        if (st.mode === "down" && !st.fired && !st.alts && !st.rep && Math.hypot(tp.x - st.px, tp.y - st.py) >= jumpDist) {
+        if (st.d.t === "char" && st.mode === "down" && !st.fired && !st.alts && !st.rep && Math.hypot(tp.x - st.px, tp.y - st.py) >= jumpDist) {
             var to = keyAt(tp.x, tp.y)
             if (to !== st.key) {
                 st.flick = false; st.slide = false
@@ -148,10 +159,13 @@ Item {
             // pill shows at once, and once the finger has gone up the repeat stops, so nothing more is
             // deleted while aiming (the owner found the gesture unreliable: too early = nothing happened)
             if (dy <= -flickDy && !st.slide) { st.slide = true; if (!st.rep) { st.fired = true; startRepeat(st) } }
+            else if (st.slide && dy > -flickDy * 0.5) { st.slide = false }
             if (st.rep) {
                 var hot = kb.clearPillHit(tp.x, tp.y)
                 if (hot !== st.hot) { st.hot = hot; kb.clearPillHot(hot); if (hot) kb.haptic("B", "medium") }
             }
+        } else if (d.t === "enter") {
+            if (st.newline && !nearKey(st.key, tp.x, tp.y, 24 * u)) { st.newline = false; kb.enterHint(null) }
         } else if (d.t === "list" && st.lv) {
             // the number pad's symbol column scrolls under a vertical drag; a still finger picks
             if (!st.scroll && Math.abs(dy) > 8 * u) { st.scroll = true; st.li = -1; setListHot(st.key, -1) }
@@ -188,15 +202,15 @@ Item {
             else kb.doSpace()
             break
         case "del": if (st.rep && st.hot) kb.clearAll(); stopRepeat(st); break
-        case "enter": kb.enterHint(null); kb.doEnter(st.newline === true); break
-        case "sep": kb.doSeparator(); break
+        case "enter": kb.enterHint(null); if (nearKey(st.key, tp.x, tp.y, 24 * u)) kb.doEnter(st.newline === true); break
+        case "sep": if (nearKey(st.key, tp.x, tp.y, 24 * u)) kb.doSeparator(); break
         // letters still held when shift lifts were pressed with it: type them in the current case first
         // (two thumbs letting go together, shift a few ms earlier: HELLO, not HELLo)
         case "shift": commitPending(null); kb.shiftUp(); break
-        case "lang": if (!st.held) kb.toggleLang(); break
-        case "sym": kb.openPanel("sym"); break
-        case "num": kb.setLayout("num"); break
-        case "back": kb.setLayout("main"); break
+        case "lang": if (!st.held && nearKey(st.key, tp.x, tp.y, 24 * u)) kb.toggleLang(); break
+        case "sym": if (nearKey(st.key, tp.x, tp.y, 24 * u)) kb.openPanel("sym"); break
+        case "num": if (nearKey(st.key, tp.x, tp.y, 24 * u)) kb.setLayout("num"); break
+        case "back": if (nearKey(st.key, tp.x, tp.y, 24 * u)) kb.setLayout("main"); break
         }
     }
 
@@ -253,6 +267,7 @@ Item {
         pinch = null
         if (ptrCount <= 0) { ptrCount = 0; ticker.stop() }
     }
+    onBlockedChanged: if (blocked) abortAll()
     function abortAll() {
         for (var id in ptr) abortKey(ptr[id])
         ptr = ({}); ptrCount = 0; pinch = null; ticker.stop()
@@ -279,7 +294,7 @@ Item {
     function cursorMove(st, x) {
         var steps = Math.trunc((x - st.cx) / cursorStep)
         if (!steps) return
-        var t = now(), fast = Math.abs(steps * cursorStep) / Math.max(1, t - st.ct) > 0.4 * u   // ≥ 80 px in 200 ms: 2 per step
+        var t = now(), fast = Math.abs(steps * cursorStep) / Math.max(1, t - st.ct) > 0.75 * u
         st.cx += steps * cursorStep; st.ct = t
         kb.cursorSteps(steps * (fast ? 2 : 1))
         kb.haptic(sideOf(st.key), "light")
@@ -318,11 +333,11 @@ Item {
                     if (d.t === "char" && !st.done && !st.flick && !st.moved && el >= area.tAlts && kb.alts.length === 0) {
                         st.fired = true; st.alts = true; kb.hideBubble(st.id)
                         kb.openAlts(st.key, d.k, st.px); kb.haptic(area.sideOf(st.key), "heavy"); kb.click("enter")
-                    } else if (d.t === "space" && st.mode === "down" && el >= area.tSpace) {
+                    } else if (d.t === "space" && st.mode === "down" && !st.moved && Math.abs(st.px - st.x0) < 12 * area.u && el >= area.tSpace) {
                         st.fired = true; st.mode = "ptt"; kb.pttStart(st.x0)
                     } else if (d.t === "del" && el >= area.tDelete) {
                         st.fired = true; area.startRepeat(st)
-                    } else if (d.t === "enter" && kb.layout !== "num" && el >= area.tEnter) {   // the mockup's sendLike()
+                    } else if (d.t === "enter" && kb.layout !== "num" && !st.moved && el >= area.tEnter) {   // the mockup's sendLike()
                         st.fired = true; st.newline = true; kb.enterHint(st.key); kb.haptic(area.sideOf(st.key), "heavy")
                     } else if (d.t === "lang" && el >= area.tLang) {
                         st.fired = true; st.held = true; kb.haptic(area.sideOf(st.key), "heavy"); kb.openPanel("layout")

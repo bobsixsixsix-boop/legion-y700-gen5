@@ -16,6 +16,7 @@
 #include <LayerShellQt/Window>
 #include <QDBusConnection>
 #include <QDBusMessage>
+#include <QDBusServiceWatcher>
 #include <QElapsedTimer>
 #include <QGuiApplication>
 #include <QPainter>
@@ -43,8 +44,14 @@ public:
         ls->setKeyboardInteractivity(LayerShellQt::Window::KeyboardInteractivityNone);
         ls->setScope(QStringLiteral("y700-cc-pull"));
         fit();
-        // the sheet says when it opens/closes; started before it, assume closed
+        // the sheet says when it opens/closes; started before it, assume closed; reset if it crashes open
         QDBusConnection::sessionBus().connect(SVC, PATH, IFACE, "openChanged", this, SLOT(onOpen(bool)));
+        auto *w = new QDBusServiceWatcher(QString::fromLatin1(SVC), QDBusConnection::sessionBus(),
+                                          QDBusServiceWatcher::WatchForOwnerChange, this);
+        connect(w, &QDBusServiceWatcher::serviceOwnerChanged, this,
+                [this](const QString &, const QString &, const QString &newOwner) {
+                    if (newOwner.isEmpty()) onOpen(false);
+                });
     }
 
     void fit()
@@ -105,15 +112,17 @@ private:
             finish();
             return;
         }
-        // velocity: exponential average over the moves, px/s; a finger that stopped before lifting has none left
+        // velocity: exponential average over the moves, px/s; a finger that stopped before lifting has none left.
+        // The lift itself is no move: it must not go into the average as one of 0 px (until 11-13 it did, here
+        // and in y700-shellbar's copy of this, and every speed came out at 0.4 of the finger's)
         const qint64 t = m_clock.elapsed();
-        if (e->type() == QEvent::TouchEnd && t - m_lastT > 80) m_vy = 0;
+        if (e->type() == QEvent::TouchEnd) { if (t - m_lastT > 80) m_vy = 0; }
         else if (t > m_lastT) {
             const double v = (y - m_lastY) * 1000.0 / double(t - m_lastT);
             m_vy = m_lastT == 0 ? v : 0.6 * v + 0.4 * m_vy;
             m_lastY = y; m_lastT = t;
         }
-        if (!m_pulling && y - m_y0 > 6) {
+        if (!m_pulling && y - m_y0 > 8 && (y - m_y0) > qAbs(pt.position().x() - m_x0)) {
             m_pulling = true;
             call("pullBeginSide", {QString::fromLatin1(m_x0 < width() / 2.0 ? "left" : "right")});
         }
@@ -145,8 +154,14 @@ int main(int argc, char **argv)
     app.setApplicationName("y700-cc-pull");
     app.setQuitOnLastWindowClosed(false);
     Strip s;
-    QObject::connect(&app, &QGuiApplication::primaryScreenChanged, &s, [&s] { s.fit(); });
-    if (QScreen *sc = s.screen()) QObject::connect(sc, &QScreen::geometryChanged, &s, [&s] { s.fit(); });   // rotation
+    auto bindScreen = [&s](QScreen *sc) {
+        if (sc) QObject::connect(sc, &QScreen::geometryChanged, &s, [&s] { s.fit(); }, Qt::UniqueConnection);
+    };
+    QObject::connect(&app, &QGuiApplication::primaryScreenChanged, &s, [&s, bindScreen](QScreen *sc) {
+        bindScreen(sc);
+        s.fit();
+    });
+    bindScreen(s.screen());   // rotation
     s.show();
     return app.exec();
 }

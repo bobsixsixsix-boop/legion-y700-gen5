@@ -1,0 +1,13 @@
+[Unit]
+Description=y700: the tablet UI or the KDE desktop by what is connected, once at login (linux/desktopmode)
+PartOf=graphical-session.target
+# after the two it switches between have started (each comes up in the tablet UI's way, then this decides)
+After=graphical-session.target plasma-kwin_wayland.service plasma-plasmashell.service y700-shellbar.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/y700-desktopmode apply --force --login
+TimeoutStartSec=300
+
+[Install]
+WantedBy=graphical-session.target

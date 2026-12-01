@@ -62,6 +62,12 @@ const OBJECT: &str = r#"<node>
       <arg type="i" name="pid" direction="in">
       </arg>
     </method>
+    <method name="coveringWindow">
+      <arg type="s" name="resourceClass" direction="in">
+      </arg>
+      <arg type="i" name="pid" direction="in">
+      </arg>
+    </method>
     <method name="status">
       <arg type="s" name="json" direction="out">
       </arg>
@@ -79,6 +85,8 @@ pub enum Route {
     Error(&'static str, String),
     /// our methods: the caller answers (activeWindow with an empty reply, sent before the decision runs)
     ActiveWindow(String, bool, i32),
+    /// coveringWindow (11-21): the topmost window that covers the screen, active or not; an empty reply as above
+    CoveringWindow(String, i32),
     Status,
 }
 
@@ -117,6 +125,12 @@ pub fn route(m: &Msg, exported: bool) -> Route {
                         Route::ActiveWindow(cls, covers, r.u32().unwrap_or(0) as i32)
                     }
                     "activeWindow" => bad("(sbi)"),
+                    "coveringWindow" if sig == "si" => {
+                        let mut r = R::new(&m.body);
+                        let cls = r.string().unwrap_or_default();
+                        Route::CoveringWindow(cls, r.u32().unwrap_or(0) as i32)
+                    }
+                    "coveringWindow" => bad("(si)"),
                     "status" if sig.is_empty() => Route::Status,
                     "status" => bad("()"),
                     _ => Route::Error(UNKNOWN_METHOD, format!("No such method “{member}”")),
@@ -196,6 +210,16 @@ mod tests {
         w.u32(0);
         w.u32(-1i32 as u32);
         assert_eq!(route(&call(PATH, IFACE, "activeWindow", "sbi", &w.0), true), Route::ActiveWindow("".into(), false, -1));
+        let mut w = W(Vec::new());
+        w.string("cn.xfangfang.wiliwili");
+        w.u32(555);
+        assert_eq!(route(&call(PATH, IFACE, "coveringWindow", "si", &w.0), true), Route::CoveringWindow("cn.xfangfang.wiliwili".into(), 555));
+        let mut w = W(Vec::new());
+        w.string("");
+        w.u32(0);
+        assert_eq!(route(&call(PATH, IFACE, "coveringWindow", "si", &w.0), true), Route::CoveringWindow("".into(), 0));
+        assert_eq!(route(&call(PATH, IFACE, "coveringWindow", "s", &strings(&["x"])), true),
+            err(INVALID_ARGS, "Type of message, “(s)”, does not match expected type “(si)”"));
         assert_eq!(route(&call(PATH, IFACE, "status", "", &[]), true), Route::Status);
         // as recorded from the Python daemon (GDBus 2.88.0)
         assert_eq!(route(&call(PATH, IFACE, "status", "s", &strings(&["x"])), true),

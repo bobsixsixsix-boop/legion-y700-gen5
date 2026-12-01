@@ -13,7 +13,7 @@ local dir = rt .. "/y700-video"
 mp.command_native({name = "subprocess", args = {"mkdir", "-p", "-m", "700", dir}, playback_only = false})
 local pid = utils.getpid()
 local path, tmp = dir .. "/mpv-" .. pid, dir .. "/mpv-" .. pid .. ".tmp"
-local last, est = "", nil
+local last, est, est_timer = "", nil, nil
 
 local function fps()
     local f = mp.get_property_native("container-fps")
@@ -39,9 +39,12 @@ for _, p in ipairs({"pause", "fullscreen", "idle-active", "eof-reached", "contai
     mp.observe_property(p, "native", publish)
 end
 mp.register_event("file-loaded", function()
+    if est_timer then est_timer:kill(); est_timer = nil end
     est = nil
+    publish()
     if not mp.get_property_native("container-fps") then
-        mp.add_timeout(1.5, function()
+        est_timer = mp.add_timeout(1.5, function()
+            est_timer = nil
             local e = mp.get_property_native("estimated-vf-fps")
             if e and e > 0 then est = math.floor(e + 0.5); publish() end
         end)

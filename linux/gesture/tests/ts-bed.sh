@@ -42,6 +42,9 @@ done
 mkdir -p "$T/plugins"; [ -n "${TSBED_PLUGINS:-}" ] && cp -r "$TSBED_PLUGINS"/. "$T/plugins/"
 printf '[Plugins]\ny700-taskswitcherEnabled=true\n%b\n[Script-y700-home]\nBottomEdge=false\n%b\n' "$EN" "${TSBED_KWINRC:-}" > "$T/config/kwinrc"
 printf '[General]\nnavigationPanelEnabled=false\nconvergenceModeEnabled=true\n' > "$T/config/plasmamobilerc"
+# TSBED_SPEED=F: the system's animation speed, kdeglobals' AnimationDurationFactor as System Settings writes it
+# (0.5 = twice as fast, 0 = instant), for ts-scenarios/speed.sh (11-13). Unset: no kdeglobals, 1x as always
+[ -n "${TSBED_SPEED:-}" ] && printf '[KDE]\nAnimationDurationFactor=%s\n' "$TSBED_SPEED" > "$T/config/kdeglobals"
 # the fake finger, built here each time (a few ms) so it always matches the installed libwayland
 ( cd "$HERE/ftouch" && wayland-scanner client-header fake-input.xml "$T/bin/fake-input.h" \
   && wayland-scanner private-code fake-input.xml "$T/bin/fake-input.c" \
@@ -110,7 +113,7 @@ as_user() { if [ "$(id -u)" = 0 ]; then sudo -u $U "$@"; else "$@"; fi; }
 as_user env -i HOME=/home/$U PATH=/usr/bin:/bin LANG=C.UTF-8 XDG_RUNTIME_DIR="$T/run" \
     XDG_CONFIG_HOME="$T/config" XDG_DATA_HOME="$T/data" XDG_DATA_DIRS=/usr/local/share:/usr/share KDE_DEBUG=1 \
     QT_PLUGIN_PATH="$T/plugins" \
-    TSBED_SCALE="${TSBED_SCALE:-1}" timeout 180 dbus-run-session -- sh "$T/inner.sh" "$T" "$T/scenario.sh" "$OUT"
+    TSBED_SCALE="${TSBED_SCALE:-1}" TSBED_SPEED="${TSBED_SPEED:-}" timeout 180 dbus-run-session -- sh "$T/inner.sh" "$T" "$T/scenario.sh" "$OUT"
 rc=$?
 # belt and braces: the test KWin must not outlive the run (timeout, killed shell, ...)
 if [ -f "$T/kwin.pid" ]; then

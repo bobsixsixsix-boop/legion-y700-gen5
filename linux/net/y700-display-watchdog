@@ -10,8 +10,10 @@
 # the kernel logged no vblank timeout in the 8 s after it; then the next attempt waits 10 minutes.
 # A failed attempt exits 1 (unit shows failed) and the next one waits 3 minutes, 10 from the third
 # failure in a row. The helper's refresh policy (auto / manual N / off) is read first and put back.
-STAMP=/run/y700-display-watchdog.last      # "<epoch> ok" | "<epoch> fail <consecutive failures>"
-now=$(date +%s)
+# 2026-11-20: kernel y22's policy 3 (touch, linux/kernel-y22/NOTES.md) is read from the kernel and put back there: the
+# helper knows only off/manual/auto, reports 3 as "auto", and "refresh auto" would set policy 2 and save it for every boot.
+STAMP=/run/y700-display-watchdog.last      # "<uptime_s> ok" | "<uptime_s> fail <consecutive failures>"
+now=$(cut -d. -f1 /proc/uptime)
 n=$(journalctl -k --since "-1min" -o cat 2>/dev/null | grep -c "vblank timeout")
 [ "$n" -ge 15 ] || exit 0
 read -r last state fails 2>/dev/null < "$STAMP" || { last=0; state=ok; fails=0; }
@@ -25,22 +27,33 @@ U="sudo -u user env XDG_RUNTIME_DIR=/run/user/1000 DBUS_SESSION_BUS_ADDRESS=unix
 status=$(tb323fu-ctl --json status 2>/dev/null)
 policy=$(printf '%s' "$status" | tr -d ' \n' | grep -o '"Refresh":{[^}]*}' | grep -o '"Policy":"[a-z]*"' | cut -d'"' -f4)
 prate=$(printf '%s' "$status" | tr -d ' \n' | grep -o '"Refresh":{[^}]*}' | grep -o '"Rate":[0-9]*' | cut -d: -f2)
+kpol=$(cat /sys/module/msm/parameters/idle_refresh_policy 2>/dev/null)
+[ "$kpol" = 3 ] && policy=touch
+was_dpms=$(cat /sys/class/drm/card*-DSI-1/dpms 2>/dev/null | head -1)
 cur=$($U kscreen-doctor -o 2>/dev/null | grep -oE "1904x3040@[0-9]+\.[0-9]+\*" | grep -oE "@[0-9]+" | tr -d @)
 # 2026-10-16: with y700-refresh-auto running, "the current mode" may be a video rate (30/60) it set; restoring that would
 # look like the owner choosing it. Go back to the daemon's base instead - it lowers again by itself if a video still wants it.
 rbase=$($U gdbus call --session -d fyi.y700.RefreshAuto -o /RefreshAuto -m fyi.y700.RefreshAuto.status 2>/dev/null | grep -o '\\"base_hz\\": [0-9]*\|"base_hz": [0-9]*' | grep -o '[0-9]*$')
 [ -n "$rbase" ] && cur=$rbase
 err=""
-[ -n "$cur" ] || err="$err; cannot read the current mode"
+if [ -z "$cur" ]; then
+	echo "recovery FAILED; cannot read the current mode (skipping mode switch so refresh rate is not clobbered)"
+	exit 1
+fi
 other=120; [ "$cur" = 120 ] && other=90
 $U kscreen-doctor output.DSI-1.mode.1904x3040@$other >/dev/null 2>&1 || err="$err; mode switch to $other Hz failed"; sleep 3
 $U kscreen-doctor --dpms off >/dev/null 2>&1 || err="$err; dpms off failed"; sleep 2
 $U kscreen-doctor --dpms on >/dev/null 2>&1 || err="$err; dpms on failed"; sleep 3
-if [ -n "$cur" ]; then $U kscreen-doctor output.DSI-1.mode.1904x3040@$cur >/dev/null 2>&1 || err="$err; mode switch back to $cur Hz failed"; fi
+$U kscreen-doctor output.DSI-1.mode.1904x3040@$cur >/dev/null 2>&1 || err="$err; mode switch back to $cur Hz failed"
+if [ "$was_dpms" = "Off" ]; then
+	$U kscreen-doctor --dpms off >/dev/null 2>&1 || true
+fi
 case "$policy" in
+touch)  echo 3 > /sys/module/msm/parameters/idle_refresh_policy 2>/dev/null || err="$err; policy 3 (touch) failed" ;;
 manual) tb323fu-ctl refresh manual "${prate:-$cur}" >/dev/null 2>&1 || err="$err; refresh manual ${prate:-$cur} failed" ;;
 off)    tb323fu-ctl refresh off >/dev/null 2>&1 || err="$err; refresh off failed" ;;
-*)      tb323fu-ctl refresh auto >/dev/null 2>&1 || err="$err; refresh auto failed" ;;
+auto)   tb323fu-ctl refresh auto >/dev/null 2>&1 || err="$err; refresh auto failed" ;;
+"")     ;;  # tb323fu-ctl failed: leave existing policy intact rather than overwriting it with auto
 esac
 # did it work? the DPU must stay quiet for a while (the failure was one timeout per commit)
 sleep 8

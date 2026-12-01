@@ -7,7 +7,7 @@
 # installed one = rerun), and OUT/strip.png: the dock band of the frames around the leave, for the eye.
 # Root; nothing touches the screen, so it can run while the tablet is in use. About a minute.
 set -u
-HERE=$(cd "$(dirname "$0")" && pwd); U=user; OUT=${1:-/home/$U/dock-glass}
+HERE=$(cd "$(dirname "$0")" && pwd); U=$(getent passwd 1000 | cut -d: -f1); OUT=${1:-/home/$U/dock-glass}
 FX=${SB_FX:-/home/$U/.local/share/kwin/effects/y700-taskswitcher}
 WALL=$(mktemp /tmp/dock-glass-wall-XXXXXX.png)
 python3 - "$WALL" <<'EOF'

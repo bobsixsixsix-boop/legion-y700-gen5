@@ -8,6 +8,9 @@ ExecStart=/usr/local/bin/y700-shellbar
 Restart=on-failure
 RestartSec=2
 Environment=QT_QPA_PLATFORM=wayland
+# Qt reconnects whenever QT_WAYLAND_RECONNECT is SET, whatever its value (=0 turned it on: after KWin's crash on
+# 11-13 the sheet came back without its blur, its own org_kde_kwin_blur objects dead). Unset: exit, Restart= brings it back.
+UnsetEnvironment=QT_WAYLAND_RECONNECT
 
 [Install]
 WantedBy=graphical-session.target

@@ -35,6 +35,7 @@ Item {
     property real px: 0
     property real py: 0
     property real ps: 1
+    property real ppress: 1
     property real palpha: 1
     property real pdim: 0
     property real phead: 1
@@ -47,11 +48,13 @@ Item {
     property bool shown: true
     property int zk: 0
     property bool headDown: false           // a finger on the header (its menu opens on the release)
+    property bool dragWarn: false           // dragging an unarmed guarded card: preview the warning band
     readonly property real headW: head.width   // for TaskSwitcher's hit rect of the header
 
     // guarded card: the first swipe arms it (red band, 3 s), the second closes
     property bool armed: false
     property bool reduced: false
+    property real speed: 1                 // the system's animation speed (TaskSwitcher's)
     signal armExpired()
 
     width: cw
@@ -61,7 +64,10 @@ Item {
     z: zk
     opacity: palpha
     visible: shown
-    transform: Scale { origin.x: 0; origin.y: card.ch / 2; xScale: card.ps; yScale: card.ps }
+    transform: [
+        Scale { origin.x: card.cw / 2; origin.y: card.ch / 2; xScale: card.ppress; yScale: card.ppress },
+        Scale { origin.x: 0; origin.y: card.ch / 2; xScale: card.ps; yScale: card.ps }
+    ]
 
     Timer {
         id: armTimer
@@ -142,7 +148,9 @@ Item {
         y: -40
         height: 30
         spacing: 10
-        opacity: card.phead * (card.headDown ? 0.6 : 1)
+        property real pressFade: card.headDown ? 0.6 : 1
+        Behavior on pressFade { enabled: !card.reduced; NumberAnimation { duration: 120 * card.speed; easing.type: Easing.OutCubic } }
+        opacity: card.phead * pressFade
         visible: opacity > 0.005
 
         Kirigami.Icon {
@@ -208,11 +216,11 @@ Item {
         radius: 14
         color: Qt.rgba(1, 59 / 255, 48 / 255, 0.94)
         clip: true
-        opacity: card.armed ? 1 : 0
-        scale: card.armed || card.reduced ? 1 : 0.96
+        opacity: card.armed ? 1 : card.dragWarn ? 0.88 : 0
+        scale: card.armed || card.dragWarn || card.reduced ? 1 : 0.96
         visible: opacity > 0.005
-        Behavior on opacity { enabled: !card.reduced; NumberAnimation { duration: 160; easing.type: Easing.OutCubic } }
-        Behavior on scale { enabled: !card.reduced; NumberAnimation { duration: 160; easing.type: Easing.OutCubic } }
+        Behavior on opacity { enabled: !card.reduced; NumberAnimation { duration: 160 * card.speed; easing.type: Easing.OutCubic } }
+        Behavior on scale { enabled: !card.reduced; NumberAnimation { duration: 160 * card.speed; easing.type: Easing.OutCubic } }
 
         Text {
             renderType: Text.QtRendering   // stays sharp while the stack layer scales
@@ -226,6 +234,7 @@ Item {
         }
         Rectangle {
             id: bar
+            visible: card.armed
             x: 0
             anchors.bottom: parent.bottom
             height: 3

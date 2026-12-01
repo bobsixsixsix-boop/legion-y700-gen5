@@ -10,7 +10,7 @@
 # A binary swapped while the bed runs makes the verdict a FAIL that asks for a rerun.
 # Root; nothing touches the screen, so it can run while the tablet is in use. About a minute.
 set -u
-HERE=$(cd "$(dirname "$0")" && pwd); U=user; OUT=${1:-/home/$U/vol-open}
+HERE=$(cd "$(dirname "$0")" && pwd); U=$(getent passwd 1000 | cut -d: -f1); OUT=${1:-/home/$U/vol-open}
 CC=$(readlink -f "${SB_CC:-/usr/local/bin/y700-control-center}")
 h=$(sha256sum "$CC" 2>/dev/null | cut -c1-12)
 D=$(mktemp -d /tmp/y700-volopen-XXXXXX)

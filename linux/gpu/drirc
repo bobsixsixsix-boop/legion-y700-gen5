@@ -9,6 +9,11 @@ tb323fu Turnip Vulkan driver) instead of the distribution's freedreno GL, whose 
   steamwebhelper  the Steam client's CEF UI, run natively from ~/.local/share/Steam/steamrtarm64 (no container,
                   host Mesa through GLX; steamclient.so sets LIBGL_KOPPER_DISABLE=true for it): 1 hang on 10-19.
                   Added 2026-10-23.
+  claude-desktop  Anthropic's Electron desktop app /usr/lib/claude-desktop/claude-desktop: freedreno GL crashed
+                  its GPU process so Electron auto-disabled hardware acceleration (use-gl=disabled, ~15-22% CPU
+                  software rendering). Added 2026-11-29.
+  antigravity     Antigravity Electron IDE /opt/antigravity/antigravity: same freedreno GL GPU crash forcing
+                  use-gl=disabled software rendering (~10% continuous CPU even while idle). Added 2026-12-01.
 Matched by program name, which Mesa (util/u_process.c) takes from argv[0] (program_invocation_name): its
 basename, or the basename of the realpath of /proc/self/exe only when that path is a prefix of argv[0] (an
 argv[0] with arguments glued on). So the name to write is the basename of the first field after "(" in the
@@ -36,6 +41,12 @@ See README "Chrome 让 GPU 卡死".
             <option name="dri_driver" value="zink" />
         </application>
         <application name="Steam client UI" executable="steamwebhelper">
+            <option name="dri_driver" value="zink" />
+        </application>
+        <application name="Claude Desktop" executable="claude-desktop">
+            <option name="dri_driver" value="zink" />
+        </application>
+        <application name="Antigravity IDE" executable="antigravity">
             <option name="dri_driver" value="zink" />
         </application>
     </device>

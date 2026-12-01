@@ -1,0 +1,46 @@
+#!/bin/bash
+# y700-color-cycle: one tap = the next screen colour scheme (trial, 2026-11-18; README「屏幕配色」).
+# Order: 原样 -> A -> B -> C -> D -> 原样. The current scheme is read back from KWin (not a state
+# file), so the name in the notification is always what the screen really shows.
+# `y700-color-cycle N` (N = 0..4) jumps straight to one.
+# Runs as the desktop user from the desktop icon; the ICCs live in ~/.local/share/icc/ (mkicc.py).
+set -u
+D=$HOME/.local/share/icc
+NAME=(原样 "A 自然" "B 冷白" "C 鲜艳" "D 深邃")
+FILE=("" gen5-natural.icc gen5-natural-coolwhite.icc gen5-vivid.icc gen5-deep.icc)
+NOTE=("不装 ICC，跟以前一样：偏艳、白偏蓝" "颜色准，白是标准白" "颜色准，白保持屏幕原本的冷色" "比 A 稍艳一点" "比 A 中间调和暗部更沉")
+R=${XDG_RUNTIME_DIR:-/tmp}
+exec 9>"$R/y700-color-cycle.lock"; flock 9      # quick double taps run one after another
+
+# kscreen-doctor colours its output even into a pipe; only its own output is forced to C locale
+# (notify-send below must keep the UTF-8 locale or glib rejects the Chinese arguments)
+dsi() { LC_ALL=C kscreen-doctor -o 2>/dev/null | sed 's/\x1b\[[0-9;]*m//g' | awk '/^Output: /{on=/ DSI-1 /} on'; }
+cur=0; o=$(dsi)
+if grep -q 'Color profile source: ICC' <<<"$o"; then
+  p=$(sed -n 's/^[[:space:]]*ICC profile: //p' <<<"$o")
+  for i in 1 2 3 4; do [ "$p" = "$D/${FILE[i]}" ] && cur=$i; done
+fi
+next=${1:-$(( (cur + 1) % 5 ))}
+case $next in [0-4]) ;; *) echo "usage: $0 [0-4]" >&2; exit 2 ;; esac
+
+if [ "$next" = 0 ]; then
+  kscreen-doctor output.DSI-1.colorProfileSource.sRGB >/dev/null 2>&1
+  ok=$?
+elif [ ! -f "$D/${FILE[next]}" ]; then
+  ok=1
+else
+  kscreen-doctor "output.DSI-1.iccprofile.$D/${FILE[next]}" output.DSI-1.colorProfileSource.ICC >/dev/null 2>&1
+  ok=$?
+fi
+
+if [ $ok = 0 ]; then
+  title="屏幕配色：${NAME[next]}"; body="${NOTE[next]}
+再点一下切到「${NAME[(next + 1) % 5]}」"
+else
+  title="屏幕配色没切成"; body="kscreen-doctor 出错，还是「${NAME[cur]}」"
+fi
+nid=$(cat "$R/y700-color-cycle.nid" 2>/dev/null)
+# replace the previous notification instead of stacking one per tap
+notify-send -a 屏幕配色 -i color-management -t 4000 -p ${nid:+-r "$nid"} "$title" "$body" \
+  >"$R/y700-color-cycle.nid" 2>/dev/null
+exit $ok

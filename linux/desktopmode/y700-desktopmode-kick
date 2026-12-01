@@ -1,0 +1,14 @@
+#!/bin/sh
+# y700-desktopmode-kick: udev's RUN (90-y700-desktopmode.rules) when an input event node comes or goes. Root.
+# udev wants RUN short and kills whatever it leaves behind, so this is one systemd-run --no-block: a system unit of
+# its own, as the desktop user with the session's bus, runs "y700-desktopmode kick" (stamps the change and starts
+# the apply in the session's own manager, which waits 2 s for the devices to settle). No session (the greeter,
+# logged out): nothing; y700-desktopmode.service decides at the next login.
+UID1=1000
+[ -S /run/user/$UID1/bus ] || exit 0
+H=$(getent passwd $UID1 | cut -d: -f6)
+[ -n "$H" ] || exit 0
+exec /usr/bin/systemd-run --no-block --collect --quiet --uid=$UID1 --gid=$UID1 \
+    -E HOME="$H" -E XDG_RUNTIME_DIR=/run/user/$UID1 -E DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$UID1/bus \
+    -p SyslogIdentifier=y700-desktopmode --description="y700-desktopmode: an input device came or went" \
+    /usr/local/bin/y700-desktopmode kick

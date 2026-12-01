@@ -58,8 +58,9 @@ fi
 say "c4-c6 wait for window class $PCLS"
 # the real window rules (y700-battery-max among them) into the bed's KWin
 RULES=0
-if grep -q '^wmclass=kcm_mobile_power$' /home/user/.config/kwinrulesrc 2>/dev/null; then
-    cp /home/user/.config/kwinrulesrc "$XDG_CONFIG_HOME/kwinrulesrc" && qdbus6 org.kde.KWin /KWin org.kde.KWin.reconfigure >/dev/null 2>&1 && RULES=1
+UH=$(getent passwd 1000 | cut -d: -f6)
+if grep -q '^wmclass=kcm_mobile_power$' $UH/.config/kwinrulesrc 2>/dev/null; then
+    cp $UH/.config/kwinrulesrc "$XDG_CONFIG_HOME/kwinrulesrc" && qdbus6 org.kde.KWin /KWin org.kde.KWin.reconfigure >/dev/null 2>&1 && RULES=1
 fi
 # the width is checked for our page always (it maximizes itself), for KDE's only under the rule that maximizes it
 SIZED=1

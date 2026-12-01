@@ -14,6 +14,7 @@
 // 250 ms first so a scroll of the page wins, and the read then keeps the page from scrolling.
 import QtQuick
 import QtQuick.Shapes
+import org.kde.kirigami as Kirigami
 import "Fmt.js" as Fmt
 
 Item {
@@ -403,7 +404,8 @@ Item {
             target: readLayer
             property: "opacity"
             to: 0
-            duration: 150
+            // the fade follows the system's animation speed (the 1.5 s hold is reading time, it does not)
+            duration: 150 * Kirigami.Units.longDuration / 200
             easing.type: Easing.Bezier
             easing.bezierCurve: [0.23, 1, 0.32, 1, 1, 1]
         }

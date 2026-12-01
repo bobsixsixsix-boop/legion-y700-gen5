@@ -22,7 +22,7 @@ QtObject {
     function fire(): void {
         const pids = [], ws = KWinComponents.Workspace.windows;
         for (let i = 0; i < ws.length; i++) {
-            if (ws[i].pid > 0 && pids.indexOf(ws[i].pid) < 0) pids.push(ws[i].pid);
+            if (!ws[i].deleted && ws[i].normalWindow && ws[i].pid > 0 && pids.indexOf(ws[i].pid) < 0) pids.push(ws[i].pid);
         }
         for (const pid of due) {
             // the same process shows a window again (tapped in the dock meanwhile): only this sees it, its pid is not
@@ -50,7 +50,7 @@ QtObject {
             if (!e) return;
             quit.watched = quit.watched.filter(x => x !== e);
             if (Date.now() > e.until) return;
-            quit.due = quit.due.concat([e.pid]);
+            if (quit.due.indexOf(e.pid) < 0) quit.due = quit.due.concat([e.pid]);
             quit.grace.restart();
         }
     }

@@ -1,0 +1,13 @@
+diff --git a/wiliwili/source/view/mpv_core.cpp b/wiliwili/source/view/mpv_core.cpp
+--- a/wiliwili/source/view/mpv_core.cpp
++++ b/wiliwili/source/view/mpv_core.cpp
+@@ -317,7 +317,8 @@ void MPVCore::init() {
+     mpvSetOptionString(mpv, "idle", "yes");
+     mpvSetOptionString(mpv, "loop-file", "no");
+     mpvSetOptionString(mpv, "osd-level", "0");
+-    mpvSetOptionString(mpv, "video-timing-offset", "0");  // 60fps
++    // y700: keep mpv's default video-timing-offset (0.05) so 29.97/59.94/60 fps
++    // frames snap cleanly to vsync instead of beat-stuttering on the 120 Hz panel.
+     mpvSetOptionString(mpv, "keep-open", "yes");
+     mpvSetOptionString(mpv, "hr-seek", "yes");
+     mpvSetOptionString(mpv, "reset-on-next-file", "speed,pause");

@@ -252,7 +252,10 @@ fn run(cfg: &Cfg) -> ! {
         let mut passes = [(10u64, "10 s later"), (60, "60 s later")].into_iter().peekable();
         let (mut n, mut names, mut since) = (0usize, Vec::<String>::new(), Instant::now());
         loop {
-            let to_pass = passes.peek().map(|&(s, _)| Duration::from_secs(s).saturating_sub(start.elapsed()).as_millis() as c_int);
+            let to_pass = passes.peek().map(|&(s, _)| {
+                let rem = Duration::from_secs(s).saturating_sub(start.elapsed());
+                if rem.is_zero() { 0 } else { (rem.as_millis() as c_int).saturating_add(1) }
+            });
             let tick = (cfg.rescan > 0).then_some((cfg.rescan * 1000) as c_int);
             let ms = match (to_pass, tick) {
                 (Some(p), Some(t)) => p.min(t),
@@ -269,6 +272,9 @@ fn run(cfg: &Cfg) -> ! {
                     passes.next();
                     continue;
                 }
+            }
+            if cfg.rescan == 0 {
+                continue;
             }
             let (k, ks) = top_up(&root, pid, cfg.min);
             n += k;

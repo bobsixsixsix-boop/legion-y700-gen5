@@ -31,7 +31,7 @@
 # shell's. Nor can it rest on a shellbar window: Qt hands all of one client's touch points to the window of the
 # latest touch down, so a second finger on the status bar swallows a tap on the dock.
 set -u
-U=user
+U=$(getent passwd 1000 | cut -d: -f1)
 STAGE=${1:-1}; OUT=${2:-/home/$U/sb-real}; GX=${3:-560}; GY=${4:-938}
 RUN="sudo -u $U env XDG_RUNTIME_DIR=/run/user/1000 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus WAYLAND_DISPLAY=wayland-0 HOME=/home/$U"
 FT=/usr/local/bin/y700-ftouch

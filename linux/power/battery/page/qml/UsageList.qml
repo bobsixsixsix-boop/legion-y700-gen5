@@ -116,12 +116,10 @@ Item {
                 y: 8
                 width: btnText.implicitWidth + 48
                 height: 56
-                radius: 4
+                radius: 12
                 color: Fmt.ACCENT
-                scale: btnTap.pressed ? 0.96 : 1
-                Behavior on scale {
-                    NumberAnimation { duration: 160; easing.type: Easing.Bezier; easing.bezierCurve: [0.23, 1, 0.32, 1, 1, 1] }
-                }
+                scale: btnTap.pressed ? 0.97 : 1
+                Press on scale {}
                 Text {
                     id: btnText
                     anchors.centerIn: parent

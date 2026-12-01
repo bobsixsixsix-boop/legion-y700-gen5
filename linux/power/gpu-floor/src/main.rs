@@ -483,6 +483,7 @@ fn main() {
     let ctl_file = vd.parent().map(|p| p.join("y700-no-waitboost.ctl")).unwrap_or_default();
     let mut w = Watcher::new(vd.clone());
     let (mut held, mut drop_at): (Option<Held>, Option<Instant>) = (None, None);
+    let mut skipped: Option<Target> = None;
     loop {
         let watching = w.ensure();
         let now = Instant::now();
@@ -491,32 +492,43 @@ fn main() {
         match (want, held) {
             (Some(t), None) => {
                 drop_at = None;
-                held = apply(&cfg, &gd, t);
+                if skipped != Some(t) {
+                    held = apply(&cfg, &gd, t);
+                    skipped = if held.is_none() { Some(t) } else { None };
+                }
             }
             (Some(t), Some(h)) => {
                 drop_at = None;
+                skipped = None;
                 if t != h.tgt {
                     // full screen <-> playing: give the old limits back, then set the new ones
                     release(&gd, h.lo, h.hi);
                     held = apply(&cfg, &gd, t);
+                    skipped = if held.is_none() { Some(t) } else { None };
                 } else if reset_by_someone(&gd, &h) {
                     // give back first: without the helper apply() would read our own floor back as the profile's and
                     // conclude there is nothing to do, leaving it up with nobody holding it
                     log("limits were reset by someone else, applying them again");
                     release(&gd, h.lo, h.hi);
                     held = apply(&cfg, &gd, t);
+                    skipped = if held.is_none() { Some(t) } else { None };
                 }
             }
-            (None, Some(h)) => match drop_at {
-                None => drop_at = Some(now + cfg.release),
-                Some(d) if now >= d => {
-                    release(&gd, h.lo, h.hi);
-                    held = None;
-                    drop_at = None;
+            (None, Some(h)) => {
+                skipped = None;
+                match drop_at {
+                    None => drop_at = Some(now + cfg.release),
+                    Some(d) if now >= d => {
+                        release(&gd, h.lo, h.hi);
+                        held = None;
+                        drop_at = None;
+                    }
+                    _ => {}
                 }
-                _ => {}
-            },
-            (None, None) => {}
+            }
+            (None, None) => {
+                skipped = None;
+            }
         }
         // a video plays: look again every 10 s for what is not watched (panel back on, the shim's switch)
         let mut timeout: i64 = if !watching { 5000 } else if l != Level::Idle { 10_000 } else { -1 };

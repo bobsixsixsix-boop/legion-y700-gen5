@@ -6,6 +6,7 @@
 //   move <key>:<dx>:<dy>   slide a held finger, design px from the key centre (del:0:-80 = up to the clear pill)
 //   hold <key>:<ms>      long press (alternates, hold-to-talk, delete repeat, newline)
 //   flick <key>          upward flick (types the corner hint)
+//   combo a|x|c|v        the edit panel's 全选/剪切/复制/粘贴 (Ctrl+key; Ctrl+Shift+key in a terminal)
 //   seq <cmd arg;cmd arg;...>  several commands in ONE call, back to back (timing-sensitive sequences:
 //                        double taps, two thumbs; separate bus calls are tens of ms apart)
 //   pick <index>         tap candidate <index> in the band
@@ -81,6 +82,7 @@ Item {
         case "lang": kb.setLang(arg); break
         case "clearall": kb.clearAll(); break
         case "undo": osk.keyCombo("z", ["Control"]); break
+        case "combo": osk.keyCombo(arg, ["Control"]); break   // the edit panel's buttons (a/x/c/v): Ctrl+Shift in a terminal
         case "raw": osk.rawHelper(arg); break
         case "vk": { var vp = arg.split(":"); osk.rawVk(parseInt(vp[0]), parseInt(vp[1]), parseInt(vp[2] || "0"), vp[3] === "1"); break }
         case "reset":

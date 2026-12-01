@@ -266,7 +266,7 @@ ss3 的收益由唤醒率决定（§1.4），这部分不依赖复位问题：ta
 10. kaanapali 的 PSCI/AOP 是否接受比 0x0200c354 浅的运行时系统态（X1E 的 SS1 0x02000154 来自 ACPI；本机无 ACPI、vendor 未列）？只能靠固件实验，放最后。
 11. `qcom,lpmm` 对应什么下游驱动、是否向固件下发允许的 LPM 模式？未查到公开资料。
 12. 熄屏电池态下 `gcc_usb3_phy_gdsc`、CDSP 持 XO、蓝牙 UART 时钟、`rtc@6100` 的 61 次闹钟是否依旧？（审计是亮屏充电采样。）**2026-10-16 部分结案**（[../ALWAYS-ON.md](../ALWAYS-ON.md)）：`gcc_usb3_phy_gdsc` 与充电无关、拔电也 on（§2）；CDSP 本就不持 XO（§1）；rtc 很可能不是闹钟而是失败的 `rtc_set_time()`（§5b，`always-on-check.sh --rtc 90` 定案）；蓝牙 UART 只要 hci0 Powered 就常开，熄屏不变（§3）。
-13. `qcom,rpmh-stats-v4` 与上游 `qcom,rpmh-stats` 布局：偏移已由 SRAM 标签证实正确，但缺 `qcom,qmp` 时 ddr 统计是否可靠？**11-05**：缺 qmp 时 `ddr_stats` 每档 `Duration (ticks):0`（`cx-audit-2247.txt`），确实不能用；作者同意补，补丁 `linux/kernel-next/1059-…` 排队跟下一个 yNN 出，验收「至少一档 Duration 不是 0」后本题关闭。
+13. `qcom,rpmh-stats-v4` 与上游 `qcom,rpmh-stats` 布局：偏移已由 SRAM 标签证实正确，但缺 `qcom,qmp` 时 ddr 统计是否可靠？**11-05**：缺 qmp 时 `ddr_stats` 每档 `Duration (ticks):0`（`cx-audit-2247.txt`），确实不能用；作者同意补，补丁 `1059` 合入后续内核，验收「至少一档 Duration 不是 0」后本题关闭。**11-11**：y21 带上 1059，时长有数了，本题关闭。**11-12 补**：y21 上熄屏约 14 小时后复读，三个低功耗档 count 仍 0，与 cxsd、aosd 全 0 一致：运行时 DDR 从不进低功耗，原因是系统级睡眠没进，不是统计坏了。
 14. 为何 4/6 个 ramoops 区头部每次热重启都有 1–2 字节 ECC 纠正（位衰减 vs 启动链碰了前 256 KiB）？目前无害。
 
 ---

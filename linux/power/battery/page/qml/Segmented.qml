@@ -1,8 +1,13 @@
-// Range switch: 自上次充满 / 24 小时 / 7 天. The accent block slides to the picked segment in 180 ms (the
+// Range switch: 自上次充满 / 24 小时 / 7 天. The accent block slides to the picked segment in 250 ms (the
 // only motion here: it says "this moved"); the data under it swaps at once. Cells split the width on whole
 // pixels (portrait 938 = 312 + 313 + 313). A freshly built control (start, rotation) places the block
 // without sliding.
+// The look is vivo's ladder (11-13, the owner's pick from linux/design/motion-compare-20261113.html; before:
+// radius 4 all round, the block as big as its cell, 180 ms on (0.23, 1, 0.32, 1)): the track's radius 18, the
+// block `inset` (4) px inside its cell on every side with radius 14 (= 18 - 4: its corner runs parallel to the
+// track's), sliding on vivo's move curve (0.25, 0.10, 0.25, 1). Durations follow the system's animation speed.
 import QtQuick
+import org.kde.kirigami as Kirigami
 import "Fmt.js" as Fmt
 
 Item {
@@ -20,6 +25,8 @@ Item {
         return -1
     }
     property bool ready: false
+    readonly property int inset: 4
+    readonly property real k: Kirigami.Units.longDuration / 200
 
     function cellX(i) { return Math.floor(i * width / Math.max(1, count)) }
     function cellW(i) { return cellX(i + 1) - cellX(i) }
@@ -30,8 +37,8 @@ Item {
         slide.stop()
         if (sel < 0)
             return
-        ind.width = cellW(sel)
-        var tx = cellX(sel)
+        ind.width = cellW(sel) - 2 * inset
+        var tx = cellX(sel) + inset
         if (animate && ind.x !== tx) {
             slide.to = tx
             slide.start()
@@ -46,13 +53,14 @@ Item {
 
     Rectangle {
         anchors.fill: parent
-        radius: 4
+        radius: 18
         color: Fmt.DIVIDER
     }
     Rectangle {
         id: ind
-        height: seg.height
-        radius: 4
+        y: seg.inset
+        height: seg.height - 2 * seg.inset
+        radius: 14
         color: Fmt.ACCENT
         visible: seg.sel >= 0
     }
@@ -60,9 +68,9 @@ Item {
         id: slide
         target: ind
         property: "x"
-        duration: 180
-        easing.type: Easing.Bezier
-        easing.bezierCurve: [0.23, 1, 0.32, 1, 1, 1]
+        duration: 250 * seg.k
+        easing.type: Easing.BezierSpline
+        easing.bezierCurve: [0.25, 0.10, 0.25, 1, 1, 1]
     }
 
     Repeater {
@@ -75,9 +83,11 @@ Item {
             width: seg.cellW(index)
             height: seg.height
 
+            // the press ground has the block's shape: on the selected cell it lies right over the block
             Rectangle {
                 anchors.fill: parent
-                radius: 4
+                anchors.margins: seg.inset
+                radius: 14
                 color: Qt.rgba(1, 1, 1, tap.pressed ? 0.06 : 0)
             }
             Text {
@@ -85,10 +95,8 @@ Item {
                 text: cell.modelData.label
                 color: cell.index === seg.sel ? "#ffffff" : Fmt.TEXT2
                 font.pixelSize: 22
-                scale: tap.pressed ? 0.96 : 1
-                Behavior on scale {
-                    NumberAnimation { duration: 160; easing.type: Easing.Bezier; easing.bezierCurve: [0.23, 1, 0.32, 1, 1, 1] }
-                }
+                scale: tap.pressed ? 0.97 : 1
+                Press on scale {}
             }
             TapHandler {
                 id: tap

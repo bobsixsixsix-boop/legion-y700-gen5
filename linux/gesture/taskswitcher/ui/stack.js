@@ -78,6 +78,7 @@ const K = {
 class Spring {
     constructor(v, k, z, eps) {
         this.v = v; this.t = v; this.vel = 0; this.eps = eps === undefined ? 5e-4 : eps; this.held = false;
+        this.sp = 1;
         this.set(k === undefined ? 200 : k, z === undefined ? 1 : z);
     }
     set(k, z) { this.k = k; this.c = 2 * z * Math.sqrt(k); return this; }
@@ -89,18 +90,27 @@ class Spring {
         return this;
     }
     jump(v) { this.v = this.t = v; this.vel = 0; }
-    step(dt, reduced) {
+    // speed: the system's animation speed (1 = as designed, 0.5 = twice as fast). The spring's own clock runs
+    // 1 / speed as fast and u is the speed on that clock, so vel stays what the eye sees (px/s, or whatever v
+    // is in): a flick leaves at the finger's speed at any setting, only the settling takes speed times as long.
+    // At 1 the arithmetic is what it was before 11-13. "At rest" is judged on the spring's own clock too (sp):
+    // judged on the eye's, a spring at twice the speed would have to slow to half as much before it may snap,
+    // and what waits for .rest (the modes, the ticker) would not take speed times as long
+    step(dt, reduced, speed) {
         if (this.held) return;
         if (reduced) { this.v = this.t; this.vel = 0; return; }
-        const n = Math.max(1, Math.ceil(dt / 0.002)), h = dt / n;   // 2 ms substeps: stiff springs stay stable
+        const sp = this.sp = speed > 0 ? speed : 1, T = dt / sp;
+        const n = Math.max(1, Math.ceil(T / 0.002)), h = T / n;   // 2 ms substeps: stiff springs stay stable
+        let u = this.vel * sp;
         for (let i = 0; i < n; i++) {
-            const a = -this.k * (this.v - this.t) - this.c * this.vel;
-            this.vel += a * h;
-            this.v += this.vel * h;
+            const a = -this.k * (this.v - this.t) - this.c * u;
+            u += a * h;
+            this.v += u * h;
         }
+        this.vel = u / sp;
         if (this.rest) { this.v = this.t; this.vel = 0; }
     }
-    get rest() { return Math.abs(this.v - this.t) < this.eps && Math.abs(this.vel) < this.eps * 20; }
+    get rest() { return Math.abs(this.v - this.t) < this.eps && Math.abs(this.vel) * this.sp < this.eps * 20; }
 }
 
 function spring(v, p, eps) { return new Spring(v, p[0], p[1], eps); }
@@ -112,8 +122,40 @@ function velocity(samples, now) {
     let i = n;
     while (i > 0 && p[n].t - p[i - 1].t < 70) i--;
     if (i === n) i = n - 1;
+    // A position that the next one follows within under 2 ms waited in the queue while this thread was busy (a
+    // touch screen reports every 2.8 ms at its fastest, this one every 8): its time is when it was let through,
+    // not when the finger was there. Only the last of such a run is about on time. The window must not start on
+    // one of those: it reaches back to the last position before the run, which has a time of its own, and the
+    // speed is the average since then (over more than 70 ms, never over the instant the run was let through in).
+    // With nothing before the run (the swipe's start, see TaskSwitcher.edgeMove) it starts at the run's last.
+    // 2026-11-13: a flick up from an app is over before the view its first position builds (~100 ms) stands;
+    // 347 px of it were let through within 2 ms and read as 267 px/ms. Not "from the end of the run" when
+    // positions follow it: that left 7 px in 39 ms of a 350 px flick whose first 85 ms the view took to build.
+    const late = j => p[j + 1].t - p[j].t < 2;
+    while (i > 0 && late(i)) i--;
+    while (i < n - 1 && late(i)) i++;
     const dt = Math.max(1, p[n].t - p[i].t);
     return { x: (p[n].x - p[i].x) / dt, y: (p[n].y - p[i].y) / dt };
+}
+
+// How long the finger has rested since its last position, counting only time this thread saw pass: g.seen is
+// the last moment it was awake for this gesture (a position: restMoved; a frame: restFrame), g.rest the rest
+// seen so far. A gap of more than STALL ms between two of those is a stall (not even 25 frames a second), and
+// the lift may have waited in the queue through all of it: that gap is not counted. With frames coming it is
+// plainly now minus the last position's time. 2026-11-13: the first frame of a freshly built view takes
+// 60-100 ms, the lift of a quick flick is let through after it, and by the wall clock the finger had "rested"
+// that long: no speed, so no flick, and the cards stayed up instead of going home (half the runs of
+// tests/ts-scenarios/gestures.sh).
+const STALL = 40;
+function restMoved(g, t) { g.rest = 0; g.seen = t; }
+function restFrame(g, t) {
+    const d = t - g.seen;
+    if (d >= 0 && d <= STALL) g.rest += d;
+    g.seen = t;
+}
+function rested(g, now) {
+    const d = now - g.seen;
+    return g.rest + (d >= 0 && d <= STALL ? d : 0);
 }
 
 // header text: the application, not the document ("TaskList.qml — Kate" -> "Kate")

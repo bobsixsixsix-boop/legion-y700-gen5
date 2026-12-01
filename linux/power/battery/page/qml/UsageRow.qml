@@ -5,8 +5,8 @@
 //   percentage 24 px, right edge at the column edge (x 1544)
 //   share bar 3 px at y 66 from x 60, pct_raw / maxPct of the bar room (468 px in landscape)
 //   separator at the row bottom from x 60
-// Press: the whole row scales to 0.98 on a 6 % white ground, 120 ms; a drag past the threshold goes to the
-// list's Flickable instead and cancels the press.
+// Press: the whole row scales to 0.97 (Press.qml) on a 6 % white ground with radius 12 that fades in 120 ms; a
+// drag past the threshold goes to the list's Flickable instead and cancels the press.
 import QtQuick
 import org.kde.kirigami as Kirigami
 import "Fmt.js" as Fmt
@@ -25,18 +25,16 @@ Item {
     readonly property string sub: Fmt.rowSub(item, range)
     readonly property real barRoom: Math.max(0, width - 2 * pad - 60)
 
-    scale: tap.pressed ? 0.98 : 1
-    Behavior on scale {
-        NumberAnimation { duration: 120; easing.type: Easing.Bezier; easing.bezierCurve: [0.23, 1, 0.32, 1, 1, 1] }
-    }
+    scale: tap.pressed ? 0.97 : 1
+    Press on scale {}
 
     Rectangle {
         anchors.fill: parent
-        radius: 4
+        radius: 12
         color: Qt.rgba(1, 1, 1, 0.06)
         opacity: tap.pressed ? 1 : 0
         Behavior on opacity {
-            NumberAnimation { duration: 120; easing.type: Easing.Bezier; easing.bezierCurve: [0.23, 1, 0.32, 1, 1, 1] }
+            NumberAnimation { duration: 120 * Kirigami.Units.longDuration / 200; easing.type: Easing.Bezier; easing.bezierCurve: [0.23, 1, 0.32, 1, 1, 1] }
         }
     }
 
@@ -93,7 +91,7 @@ Item {
         y: 66
         width: row.item && row.maxPct > 0 ? Math.max(2, Math.min(1, row.item.pct_raw / row.maxPct) * row.barRoom) : 0
         height: 3
-        radius: 1
+        radius: 1.5
         color: Fmt.roleColor(row.item ? row.item.role : "")
     }
 

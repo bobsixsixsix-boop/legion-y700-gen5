@@ -1,0 +1,110 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: y700 <y700@local>
+Date: Tue, 1 Dec 2026 09:52:00 +0900
+Subject: [PATCH 1/2] drm/panel: novatek-nt36523: allow baldur TDDI to stay
+ unreset for DT2W
+
+On Lenovo Legion Y700 Gen 5 (TB323FU / baldur), the CSOT NT36523 panel
+and NT36536 SPI touchscreen share a single TDDI silicon die. All supply
+rails (vreg_l4b_1p8, vreg_l12b_1p8, vreg_l13b_3p0) already remain up
+during screen-off; asserting reset_gpio in nt36523_unprepare() is the
+only step that powers down the touch MCU.
+
+Export nt36523_set_gesture_wake(bool) so the panel-follower touch driver
+(nt36536_ts) can request keeping reset_gpio deasserted and vddio balanced
+while the touch IC is in LPWG (0x13) double-tap-to-wake mode. When
+disabled, nt36523_unprepare() behaves identically to stock. On the next
+nt36523_prepare(), the panel still performs its full reset + init sequence
+so display and touch resume in a clean state.
+---
+ drivers/gpu/drm/panel/panel-novatek-nt36523.c | 34 +++++++++++++++++++---
+ 1 file changed, 30 insertions(+), 4 deletions(-)
+
+diff --git a/drivers/gpu/drm/panel/panel-novatek-nt36523.c b/drivers/gpu/drm/panel/panel-novatek-nt36523.c
+index 111111111111..222222222222 100644
+--- a/drivers/gpu/drm/panel/panel-novatek-nt36523.c
++++ b/drivers/gpu/drm/panel/panel-novatek-nt36523.c
+@@ -5,6 +5,7 @@
+  * Copyright (c) 2022, 2023 Jianhua Lu <lujianhua000@gmail.com>
+  */
+ 
++#include <linux/atomic.h>
+ #include <linux/backlight.h>
+ #include <linux/delay.h>
+ #include <linux/gpio/consumer.h>
+@@ -26,6 +27,15 @@
+ 
+ #define DSI_NUM_MIN 1
+ 
++static atomic_t nt36523_gesture_wake = ATOMIC_INIT(0);
++
++void nt36523_set_gesture_wake(bool enable);
++void nt36523_set_gesture_wake(bool enable)
++{
++	atomic_set(&nt36523_gesture_wake, enable ? 1 : 0);
++}
++EXPORT_SYMBOL_GPL(nt36523_set_gesture_wake);
++
+ struct panel_info {
+ 	struct drm_panel panel;
+ 	struct mipi_dsi_device *dsi[2];
+@@ -37,6 +47,7 @@ struct panel_info {
+ 	struct regulator *vddio;
+ 	/* per-device copy: the DSI host fills pic_width and the RC fields */
+ 	struct drm_dsc_config *dsc;
++	bool kept_awake;
+ };
+ 
+ struct panel_desc {
+@@ -987,6 +998,8 @@ static const struct panel_desc j606f_boe_desc = {
+ 	.has_dcs_backlight = true,
+ };
+ 
++static const struct panel_desc baldur_csot_desc;
++
+ static void nt36523_reset(struct panel_info *pinfo)
+ {
+ 	gpiod_set_value_cansleep(pinfo->reset_gpio, 1);
+@@ -1004,11 +1017,14 @@ static int nt36523_prepare(struct drm_panel *panel)
+ 	struct panel_info *pinfo = to_panel_info(panel);
+ 	int ret;
+ 
+-	ret = regulator_enable(pinfo->vddio);
+-	if (ret) {
+-		dev_err(panel->dev, "failed to enable vddio regulator: %d\n", ret);
+-		return ret;
++	if (!pinfo->kept_awake) {
++		ret = regulator_enable(pinfo->vddio);
++		if (ret) {
++			dev_err(panel->dev, "failed to enable vddio regulator: %d\n", ret);
++			return ret;
++		}
+ 	}
++	pinfo->kept_awake = false;
+ 
+ 	nt36523_reset(pinfo);
+ 
+@@ -1068,6 +1084,12 @@ static int nt36523_unprepare(struct drm_panel *panel)
+ {
+ 	struct panel_info *pinfo = to_panel_info(panel);
+ 
++	if (pinfo->desc == &baldur_csot_desc && atomic_read(&nt36523_gesture_wake)) {
++		pinfo->kept_awake = true;
++		return 0;
++	}
++
++	pinfo->kept_awake = false;
+ 	gpiod_set_value_cansleep(pinfo->reset_gpio, 1);
+ 	regulator_disable(pinfo->vddio);
+ 
+@@ -1104,8 +1126,6 @@ static const struct drm_display_mode baldur_csot_extra_modes[] = {
+ 	BALDUR_MODE( 90, 16,  64, 26, 50, 164),
+ };
+ 
+-static const struct panel_desc baldur_csot_desc;
+-
+ static int nt36523_get_modes(struct drm_panel *panel,
+ 			       struct drm_connector *connector)
+ {
+-- 
+2.47.0

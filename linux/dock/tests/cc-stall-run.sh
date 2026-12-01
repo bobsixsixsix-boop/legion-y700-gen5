@@ -6,7 +6,7 @@
 # Nothing else in the bed sees them. fake-brightness.py goes along for the scenario to start (steps b1-b3).
 # Root; nothing is tapped and the screen is not touched, so it can run while the owner uses the tablet. About 75 s.
 set -u
-HERE=$(cd "$(dirname "$0")" && pwd); U=user; OUT=${1:-/home/$U/cc-stall}
+HERE=$(cd "$(dirname "$0")" && pwd); U=$(getent passwd 1000 | cut -d: -f1); OUT=${1:-/home/$U/cc-stall}
 CC=$(readlink -f "${SB_CC:-/usr/local/bin/y700-control-center}")
 D=$(mktemp -d /tmp/y700-ccstall-XXXXXX)
 for f in bluetoothctl tailscale pw-cli; do

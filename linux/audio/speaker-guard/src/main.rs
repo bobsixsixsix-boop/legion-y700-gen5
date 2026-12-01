@@ -62,6 +62,7 @@ struct Sink {
     name: String,
     desc: String,
     vol: Option<u32>, // the first channel's volume in %
+    muted: bool,
 }
 
 fn first_percent(s: &str) -> Option<u32> {
@@ -81,6 +82,8 @@ fn parse_sinks(text: &str) -> Vec<Sink> {
             s.name = n.to_string();
         } else if let Some(d) = t.strip_prefix("Description: ") {
             s.desc = d.to_string();
+        } else if let Some(m) = t.strip_prefix("Mute: ") {
+            s.muted = m.trim() == "yes";
         } else if let Some(r) = t.strip_prefix("Volume: ") {
             s.vol = s.vol.or(first_percent(r));
         }
@@ -172,14 +175,25 @@ struct Guard<S: Sys> {
     sys: S,
     gain_on: bool, // what we believe the amplifiers are at (upstream unit raised them at start)
     nohw: i64,
+    nohw_notified: i64,
     kded_fixed: i64,       // seconds of the last kded6 restart (volume keys on a fixed stage)
     ext_prev: Vec<String>, // headphone sinks (Bluetooth, USB) seen at the previous check
+    stuck_bypass: std::collections::HashSet<String>, // unmovable bypassing streams already notified
     healthy: bool,
 }
 
 impl<S: Sys> Guard<S> {
     fn new(sys: S) -> Self {
-        Guard { sys, gain_on: true, nohw: 0, kded_fixed: -600, ext_prev: Vec::new(), healthy: false }
+        Guard {
+            sys,
+            gain_on: true,
+            nohw: 0,
+            nohw_notified: -600,
+            kded_fixed: -600,
+            ext_prev: Vec::new(),
+            stuck_bypass: std::collections::HashSet::new(),
+            healthy: false,
+        }
     }
 
     fn set_default(&mut self, sink: &str) {
@@ -262,18 +276,30 @@ impl<S: Sys> Guard<S> {
         if let Some(hw) = find(HW) {
             bypass = self.raw_streams(&hw.index);
             if !bypass.is_empty() {
-                for id in &bypass {
-                    self.sys.run(&["pactl", "move-sink-input", id.as_str(), TUNED]);
+                let target = if have_tuned { Some(TUNED) } else if have_prot { Some(PROT) } else { None };
+                let mut moved_any = false;
+                if let Some(dst) = target {
+                    for id in &bypass {
+                        if self.sys.run(&["pactl", "move-sink-input", id.as_str(), dst]).0 {
+                            moved_any = true;
+                        }
+                    }
+                    bypass = self.raw_streams(&hw.index); // what is left: only these keep the amplifiers down
                 }
-                bypass = self.raw_streams(&hw.index); // what is left: only these keep the amplifiers down
-                let body = if bypass.is_empty() {
-                    "已把它移到“联想调音”。"
-                } else {
-                    "它不让移动，功放降到安全档，直到它停止。"
-                };
-                self.notify("audio-speakers", "一个应用的声音绕过了扬声器保护", body);
+                let new_stuck: Vec<&String> = bypass.iter().filter(|id| !self.stuck_bypass.contains(*id)).collect();
+                if bypass.is_empty() {
+                    if moved_any {
+                        self.notify("audio-speakers", "一个应用的声音绕过了扬声器保护", "已把它移到“联想调音”。");
+                    }
+                } else if !new_stuck.is_empty() {
+                    for id in &bypass {
+                        self.stuck_bypass.insert(id.clone());
+                    }
+                    self.notify("audio-speakers", "一个应用的声音绕过了扬声器保护", "它不让移动，功放降到安全档，直到它停止。");
+                }
             }
         }
+        self.stuck_bypass.retain(|id| bypass.contains(id));
         // the hardware sink itself gone (card still there)? Seen 2026-10-13 after a PipeWire restart: WirePlumber's
         // UCM disable turned the DSP routes off, the re-open failed with EINVAL, it fell back to the "pro-audio"
         // profile and saved that choice. Put the mixer defaults back and select the HiFi profile again.
@@ -287,44 +313,48 @@ impl<S: Sys> Guard<S> {
                 // audio-defaults re-initialises the mixer and leaves the amplifiers at the safe 159: that is a new
                 // hardware state, so forget the old gain belief and raise it again only once the sink, the protection
                 // node and the routing are back (checked below on the following rounds)
-                self.sys.run(&["/usr/libexec/tb323fu/tb323fu-audio-defaults", "0"]);
-                self.gain_on = false;
-                if let Some(card) = card_id(&self.sys.run(&["pw-cli", "ls", "Device"]).1) {
-                    self.sys.run(&["wpctl", "set-profile", card.as_str(), "1"]);
+                if self.sys.run(&["/usr/libexec/tb323fu/tb323fu-audio-defaults", "0"]).0 {
+                    self.gain_on = false;
                 }
-                self.notify(
-                    "audio-speakers",
-                    "扬声器设备已自动恢复",
-                    "DSP 路由被关掉、声卡掉到了 Pro Audio 配置；已恢复默认路由并切回 HiFi。",
-                );
+                let mut profile_ok = false;
+                if let Some(card) = card_id(&self.sys.run(&["pw-cli", "ls", "Device"]).1) {
+                    profile_ok = self.sys.run(&["wpctl", "set-profile", card.as_str(), "1"]).0;
+                }
+                if profile_ok && now - self.nohw_notified >= 60 {
+                    self.nohw_notified = now;
+                    self.notify(
+                        "audio-speakers",
+                        "扬声器设备已自动恢复",
+                        "DSP 路由被关掉、声卡掉到了 Pro Audio 配置；已恢复默认路由并切回 HiFi。",
+                    );
+                }
                 self.nohw = 0;
             }
         } else {
             self.nohw = 0;
         }
-        // the two fixed stages behind the tuned sink stay at unity: the user's volume is the tuned sink's (control
-        // centre / Plasma applet on the default sink). After the 2026-10-13 PipeWire restarts the protection sink sat
-        // at 45 % and the hardware sink at 73 %, i.e. -10 dB on top of the chain's own curve, and "test sound" on the
-        // tuned sink was inaudible while raw was loud.
-        // Not the stage that IS the default output: with the tuned sink missing (y700-lenovo-tuning failing and
-        // restarting, the case above that leaves the default on PROT) that stage carries the user's volume, and pinning
-        // it locked the volume keys and the control centre at 100 % - without the tuning's attenuation (2026-10-31
-        // audit). Looked up only when a stage is off 100 %: no extra pactl on every event.
-        // RUST: the volumes are the sink list's from the start of the check (the shell asked get-sink-volume here):
-        // nothing in between changes them, and a change after it is an event that runs the next check.
+        // the two fixed stages behind the tuned sink stay at unity and unmuted: the user's volume is the tuned sink's
+        // (control centre / Plasma applet on the default sink).
         let mut moved = String::new();
         let mut def: Option<String> = None;
         for fixed in [PROT, HW] {
-            let Some(v) = find(fixed).and_then(|s| s.vol) else { continue };
-            if v == 100 {
+            let Some(s) = find(fixed) else { continue };
+            let off_vol = s.vol.is_some_and(|v| v != 100);
+            if !off_vol && !s.muted {
                 continue;
             }
             let d = def.get_or_insert_with(|| self.sys.run(&["pactl", "get-default-sink"]).1.trim_end().to_string());
             if d.as_str() == fixed {
                 continue;
             }
-            self.sys.run(&["pactl", "set-sink-volume", fixed, "100%"]);
-            moved += &format!(" {fixed}={v}%");
+            if off_vol {
+                self.sys.run(&["pactl", "set-sink-volume", fixed, "100%"]);
+                moved += &format!(" {fixed}={}%", s.vol.unwrap());
+            }
+            if s.muted {
+                self.sys.run(&["pactl", "set-sink-mute", fixed, "0"]);
+                moved += &format!(" {fixed}=muted");
+            }
         }
         // A fixed stage moved while the whole chain is up and the tuned sink is the default: some volume control is
         // bound to that stage instead of the user's volume. The one seen three times is the volume keys (kded6's
