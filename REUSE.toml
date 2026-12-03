@@ -182,3 +182,14 @@ SPDX-FileCopyrightText = [
   "2026 bobsixsixsix-boop",
 ]
 SPDX-License-Identifier = "GPL-2.0-or-later"
+
+# 17. Plasma 6.6 wallpaper fallback workaround script (embeds a 6-line QML patch
+#     anchor from plasma-workspace ImageStackView.qml, GPL-2.0-or-later).
+[[annotations]]
+path = "linux/display/wallpaper-fix/y700-wallpaper-sync"
+precedence = "override"
+SPDX-FileCopyrightText = [
+  "2026 bobsixsixsix-boop",
+  "The KDE Plasma Workspace contributors (embedded QML patch anchor)",
+]
+SPDX-License-Identifier = "GPL-2.0-or-later"

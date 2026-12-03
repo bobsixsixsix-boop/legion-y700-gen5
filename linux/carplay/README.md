@@ -10,10 +10,10 @@
 
 ## 设计
 
-LIVI 原样使用，另需一个 MFi 认证组件（不在本仓库）。10-23 起用 10.0.0，11-04 换 10.3.0，11-14 换 10.5.0，全是官方 AppImage 原件。10.5.0 起视频进程 `livi-gst-host` 改名叫 `livi-output`，下面写到 gst-host 的地方，10.5.0 下指的就是它。之前的 9.4.0 有个例外（10-20 至 10-23）：`livi-core` 和 `livi-gst-host` 两个文件是在平板上带上游 Siri 修复自编的（见进度「Siri、地图语音听不到」「换版 LIVI 10.0.0」）。
+LIVI 原样使用，另需一个 MFi 认证组件（不在本仓库）。10-23 起用 10.0.0，11-04 换 10.3.0，11-14 换 10.5.0，12-02 换 10.6.0，全是官方 AppImage 原件。10.5.0 起视频进程 `livi-gst-host` 改名叫 `livi-output`，下面写到 gst-host 的地方，10.5.0+ 下指的就是它。之前的 9.4.0 有个例外（10-20 至 10-23）：`livi-core` 和 `livi-gst-host` 两个文件是在平板上带上游 Siri 修复自编的（见进度「Siri、地图语音听不到」「换版 LIVI 10.0.0」）。
 
 - **LIVI**（github.com/f-io/LIVI，GPL-3.0-or-later）：现成的 Linux 车机 App，作者写明在 Ubuntu 26.04 上测过。
-  - 使用官方 `LIVI-10.5.0-linux-arm64.AppImage`（11-14 起，见下文「换版 LIVI 10.5.0」），sha256 `5b3cb1bc…bb79`；之前依次是 `LIVI-10.3.0-linux-arm64.AppImage`（11-04 起，sha256 `286b951d…74a2`）、`LIVI-10.0.0-linux-arm64.AppImage`（10-23 起，sha256 `9ddce395…8911`）和 `LIVI-9.4.0-linux-arm64.AppImage`（sha256 `38849d50…f4922`），都与 GitHub 发布页的 digest 一致。
+  - 使用官方 `LIVI-10.6.0-linux-arm64.AppImage`（12-02 起，见下文「换版 LIVI 10.6.0」），sha256 `f6351eab…da3ee`；之前依次是 `LIVI-10.5.0-linux-arm64.AppImage`（11-14 起，sha256 `5b3cb1bc…bb79`）、`LIVI-10.3.0-linux-arm64.AppImage`（11-04 起，sha256 `286b951d…74a2`）、`LIVI-10.0.0-linux-arm64.AppImage`（10-23 起，sha256 `9ddce395…8911`）和 `LIVI-9.4.0-linux-arm64.AppImage`（sha256 `38849d50…f4922`），都与 GitHub 发布页的 digest 一致。
   - 它包办这些：全屏车机界面（10.0.0 起是 Slint 的 `livi-ui`，9.4.0 是 Electron）；后台程序 `livi-helperd`（Rust，经 sudoers 以 root 运行）；BlueZ 配对和 iAP2；自开 hostapd 热点；GStreamer 硬解；音频、麦克风、Siri。
   - 唯一缺的是 MFi 认证。它只认两种：板上 I²C 芯片（`/dev/i2c-<carPlayMfiI2cBus>`），或刷过机的 LIVI Link 加密狗。
 - **MFi 认证组件（不在本仓库）**：LIVI 从 `/dev/i2c-<carPlayMfiI2cBus>` 读认证协处理器（读写方式见 LIVI 的 `native/livi-helperd/crates/iap2-mfi/src/linux.rs`）。这里配的是总线 99（`carPlayMfiI2cBus` 99，`carPlayMfiPowerGpio` -1），启动器起 LIVI 前检查 `/dev/i2c-99` 在不在。LIVI 的 helper 只在启动时打开一次认证设备，那时设备必须已经存在。LIVI 本身一行不改。
@@ -654,6 +654,17 @@ LIVI 原样使用，另需一个 MFi 认证组件（不在本仓库）。10-23 �
     2. 把换版之前那版 `linux/carplay/livi/` 传到 `/root/src-carplay-livi/`，跑它的 `install-livi.sh`。sudoers、启动器、desktop 文件会换回 10.3.0 的路径。udev 规则两版一样。
     3. 体检不用换回去：新版两个进程名都认。
     4. config.json 不用改：10.3.0 不认 10.5.0 新加的键（比如 `airplayEnabled`），会忽略。热点那三样，10.3.0 下次开无线时会自己装回它那份。
+- [x] **换版 LIVI 10.6.0（12-02：装好、无线空跑与实机带界面实测均通过）**。
+  - **版本**：`v10.6.0`（commit `60e2d657`，11-30 发布，相比 `v10.5.0` 共 164 个提交）。
+  - **下载**：官方 `LIVI-10.6.0-linux-arm64.AppImage`，sha256 `f6351eab…da3ee`，与 GitHub 发布页 digest 一致，解开至 `/opt/livi-10.6.0`，全部 5 个二进制（`livi-core`、`livi-helperd`、`livi-output`、`livi-compositor`、`livi-ui`）`ldd` 均无缺库。
+  - **10.6.0 与本机集成相关的变化**：
+    - **MFi I²C 自动全总线扫描**（`2b90715d`）：不再需要显式配置 `carPlayMfiI2cBus`，`I2cCoprocessor::open()` 升序扫描 `/dev/i2c-*` 并探测 `0x10`/`0x11`；实测约 1.8 s 命中 `/dev/i2c-99`（`[helper] MFi on i2c-99 addr=0x10`）。扫描内置总线会在启动瞬间产生无害的 `geni_i2c: DMA txn failed` 探针 NACK 日志。
+    - **udev 规则升至版本 8**（`# LIVI-RULE-VERSION=8`）：新增 Apple 有线 NCM 网卡关闭 IPv6 DAD 规则（`accept_dad=0`）；`install-livi.sh` 动态过滤模板并继续剥离全部安卓 MTP 规则。
+    - **iAP2 引擎重写 + MFi4 / 视频路径优化**：空跑与实机带界面实测中 iPhone 自动完成蓝牙 iAP2、pair-verify、MFi4 认证和 H.265 硬解（`v4l2h265dec (hw)`、`DMA_DRM NV12 1600x1000`、60 Hz、`dropped=0`）；`keep-awake`、`refresh-auto` 与退出清理（含回收 NM 临时配置副本与恢复 Wi-Fi 省电）均正常。
+    - **随机 Wi-Fi 密码与屏幕 PIN 确认**：仅在 `wifiPassword` 为空或长度不合法时重新生成，已有 16 位密码与已配对手机保持不变；新配对手机改在屏幕上确认 PIN。
+    - **接口兼容**：`livi-wifi-ap.service` drop-in、`livi-output`、`output.log`、`LIVI_GST_SINK`、`LIVI_GST_PRELOAD` 与内置 GStreamer 1.28.9（仍需预载系统 `libwayland-client.so.0`）均未变。
+  - **改了的文件**：`livi/install-livi.sh`、`livi/y700-carplay`、`livi/dev.f-io.livi.desktop`、`livi/dryrun-wireless.sh`、`livi/test-guard.sh`。
+  - **回滚到 10.5.0**：退出 LIVI，`ln -sfn livi-10.5.0 /opt/livi`，用换版前的 `linux/carplay/livi/` 重跑 `install-livi.sh` 即可（`config.json` 无需改动）。
 
 ## 已知副作用（要告诉作者）
 

@@ -9,6 +9,13 @@
 . "$SB_APPS/alp-lib.sh"
 opengrid
 shot m01-grid
+# 0 short touch tap on an icon launches the app and closes the grid, never opening the long-press menu
+mark tap
+tp $(ic 0 0) 0.9
+sbexpect "launch y700t-bianqian: /usr/bin/true y700t-bianqian"
+sbexpect "appgrid closed in"
+sbreject "appgrid menu "
+opengrid
 # 1 浏览器: two quick actions (Name[zh_CN]); pinned by default, so 移出 Dock; a deb, so 卸载. The first action runs
 menu google-chrome 7 0 unpin/desktop/hide/uninstall
 sbexpect "appgrid menu google-chrome (deb, 2 actions,"

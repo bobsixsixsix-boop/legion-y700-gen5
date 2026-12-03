@@ -9,7 +9,7 @@
 
 ## 概览
 
-| 项目 | 当前状态（截至 2026-12-02） |
+| 项目 | 当前状态（截至 2026-12-04） |
 |---|---|
 | **设备与平台** | Lenovo Legion Y700 Gen 5（`TB323FU`，Qualcomm SM8850 / `baldur`，仅在作者单台设备验证） |
 | **系统环境** | Ubuntu 26.04 + KDE Plasma 6.6（与 Android 双系统切换，支持内置 `baldur-root` 或 microSD 卡） |
@@ -23,7 +23,7 @@
 - **内核增强与原生双击亮屏**：`y28`/`y29` 补丁栈，包含原生 Novatek TDDI LPWG 息屏双击亮屏（`1070–1071`）与上游 `t69` 显示/HPD 修复（详情见 [PATCHES.md](PATCHES.md)）。
 - **深度省电与「电池」页 v2**：熄屏不休眠功耗治理（唤醒源、PCIe L1.2、看门狗、运行时 CX 实验）及实测台账校准（`coeffs-v2.json`）的用电统计页，支持「没算清的部分」拆解、`r/root` 追踪与电池固件健康度（`state_of_health`）读数。
 - **双轨直刷包与跨平台一键刷机（`image/`）**：在平板上原生制作可分享公开包（自动脱敏并剥离专有固件）或个人备份包，配套 Windows（免 WSL）/ Linux / macOS 刷机脚本，刷机时现场提取本机 `boot_b` 与厂商固件。
-- **影音、游戏与车载**：VA-API 视频硬解与动态刷新率、FEX + Steam / 性能 HUD 会话统计、LIVI 10.5.0 无线 CarPlay / Android Auto 集成（不含 MFi 认证组件）。
+- **影音、游戏与车载**：VA-API 视频硬解与动态刷新率、FEX + Steam / 性能 HUD 会话统计、LIVI 10.6.0 无线 CarPlay / Android Auto 集成（不含 MFi 认证组件）。
 
 ## 快速上手
 
@@ -65,7 +65,7 @@
 
 | 目录 | 说明 | 文档入口 |
 |---|---|---|
-| `linux/display/` | 自动亮度（Rust）、视频动态刷新率、`dt2w/`、`rotsync/`、`screentransform/`、ICC 校色、Chrome 辅助 | [rotsync](linux/display/rotsync/README.md) · [screentransform](linux/display/screentransform/README.md) |
+| `linux/display/` | 自动亮度（Rust）、视频动态刷新率、`dt2w/`、`rotsync/`、`screentransform/`、`wallpaper-fix/`（Plasma 6.6 旋屏壁纸回退修复）、ICC 校色、Chrome 辅助 | [rotsync](linux/display/rotsync/README.md) · [screentransform](linux/display/screentransform/README.md) · [wallpaper-fix](linux/display/wallpaper-fix/README.md) |
 | `linux/video/` | VA-API / Chrome / wiliwili 视频功耗优化、`yuv709` 垫片与相关补丁 | [VIDEO-POWER-MEMO.md](linux/video/VIDEO-POWER-MEMO.md) |
 | `linux/audio/` | 扬声器保护 `y700-speaker-guard`（Rust）、调音链约定（不含专有参数）、爆音与挂起研究 | [README.md](linux/audio/README.md) · [POPS.md](linux/audio/POPS.md) · [SUSPEND.md](linux/audio/SUSPEND.md) |
 | `linux/camera/` | libcamera 0.7.0 后摄自动对焦与镜头断电补丁、构建及功耗 A/B | [linux/camera/README.md](linux/camera/README.md) |
@@ -93,7 +93,7 @@
 
 | 目录 | 说明 | 文档入口 |
 |---|---|---|
-| `linux/carplay/` | LIVI（至 10.5.0）无线 CarPlay / Android Auto 集成脚本与 `aptest/` 离线热点调试工具（不含 MFi 认证组件） | [linux/carplay/README.md](linux/carplay/README.md) |
+| `linux/carplay/` | LIVI（至 10.6.0）无线 CarPlay / Android Auto 集成脚本与 `aptest/` 离线热点调试工具（不含 MFi 认证组件） | [linux/carplay/README.md](linux/carplay/README.md) |
 
 ---
 

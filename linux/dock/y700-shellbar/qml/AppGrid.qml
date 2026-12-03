@@ -429,13 +429,21 @@ Window {
                     // only the icon and its name take the tap; the rest of the cell is background (closes the grid)
                     TapHandler {
                         id: tap
-                        enabled: !win.modal
+                        enabled: win.r.gridOpen && !win.modal
                         gesturePolicy: TapHandler.ReleaseWithinBounds
                         longPressThreshold: 0.4
                         onTapped: win.r.open(cell.appId, win)
                         onLongPressed: win.openMenu(cell)
                     }
-                    TapHandler { enabled: !win.modal; acceptedButtons: Qt.RightButton; onTapped: win.openMenu(cell) }
+                    // Qt 6 ignores acceptedButtons for TouchScreen points (acceptedDevices defaults to AllDevices),
+                    // so without restricting acceptedDevices every finger tap triggered this handler alongside tap.
+                    TapHandler {
+                        enabled: win.r.gridOpen && !win.modal
+                        acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
+                        acceptedButtons: Qt.RightButton
+                        gesturePolicy: TapHandler.ReleaseWithinBounds
+                        onTapped: win.openMenu(cell)
+                    }
                 }
             }
             // an icon taken away fades and shrinks where it is, then the ones after it close the gap (the

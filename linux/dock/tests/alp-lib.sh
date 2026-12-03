@@ -43,6 +43,7 @@ menu() {
     lp $(ic "$2" "$3")
     tail -n +$((SBMARK + 1)) "$SBLOG" | grep -q "appgrid menu $1 (.*actions, $4) at" \
         || fail "long press at $2,$3: want $1's menu with $4, got: $(tail -n +$((SBMARK + 1)) "$SBLOG" | grep 'appgrid menu' | tail -n 1)"
+    sbreject "launch "
     menu_geo "$1"
 }
 # findcol SHOT RRGGBB X0 Y0 X1 Y1: the logical median "X Y" of that colour's pixels (each channel within 24) in the

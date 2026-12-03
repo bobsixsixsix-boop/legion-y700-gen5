@@ -9,7 +9,7 @@ Downstream personal companion repository to [tb323fu-linux](https://github.com/j
 
 ## Overview
 
-| Item | Status (as of 2026-12-02) |
+| Item | Status (as of 2026-12-04) |
 |---|---|
 | **Hardware** | Lenovo Legion Y700 Gen 5 (`TB323FU`, Qualcomm SM8850 / `baldur`; tested on one device only) |
 | **OS Setup** | Ubuntu 26.04 + KDE Plasma 6.6 (dual-bootable with Android, on internal `baldur-root` or microSD) |
@@ -23,7 +23,7 @@ Downstream personal companion repository to [tb323fu-linux](https://github.com/j
 - **Kernel Stack & Native DT2W**: `y28`/`y29` patch stack with native Novatek TDDI LPWG Double-Tap-to-Wake (`1070–1071`) and upstream `kernel-t69` display/HPD fixes (full provenance in [PATCHES.md](PATCHES.md)).
 - **Deep Power Saving & Battery Page v2**: Screen-off always-on power optimization (wakeup sources, PCIe L1.2, event-driven watchdogs, runtime CX experiments) plus a real-ledger-calibrated (`coeffs-v2.json`) per-app Battery page with unexplained-drain breakdown, `r/root` tracking, and firmware `state_of_health` readout.
 - **Dual-Track Flashable Image Builder & Flasher (`image/`)**: Builds a shareable `--profile public` image (auto-scrubbed, proprietary firmware stripped) or a `--profile personal` backup natively on the tablet, paired with a cross-platform flasher (native Windows without WSL, Linux, macOS) that extracts and repacks the target device's own `boot_b` and vendor firmware locally.
-- **Media, Gaming & In-Car**: VA-API video power tuning & video-matched refresh rate, FEX + Steam / HUD v2 sampler & session stats, and LIVI 10.5.0 wireless CarPlay / Android Auto integration (no MFi auth component included).
+- **Media, Gaming & In-Car**: VA-API video power tuning & video-matched refresh rate, FEX + Steam / HUD v2 sampler & session stats, and LIVI 10.6.0 wireless CarPlay / Android Auto integration (no MFi auth component included).
 
 ## Getting Started
 
@@ -65,7 +65,7 @@ Downstream personal companion repository to [tb323fu-linux](https://github.com/j
 
 | Path | Description | Docs |
 |---|---|---|
-| `linux/display/` | Auto-brightness (Rust), video-matched refresh rate, `dt2w/`, `rotsync/`, `screentransform/`, ICC profiles, Chrome helpers | [rotsync](linux/display/rotsync/README.md) · [screentransform](linux/display/screentransform/README.md) |
+| `linux/display/` | Auto-brightness (Rust), video-matched refresh rate, `dt2w/`, `rotsync/`, `screentransform/`, `wallpaper-fix/` (Plasma 6.6 Bug #527150 workaround), ICC profiles, Chrome helpers | [rotsync](linux/display/rotsync/README.md) · [screentransform](linux/display/screentransform/README.md) · [wallpaper-fix](linux/display/wallpaper-fix/README.md) |
 | `linux/video/` | VA-API / Chrome / wiliwili video power tuning, `yuv709` shim, and patches | [VIDEO-POWER-MEMO.md](linux/video/VIDEO-POWER-MEMO.md) |
 | `linux/audio/` | Speaker guard `y700-speaker-guard` (Rust), tuning-chain interface (no vendor params), pop & suspend notes | [README.md](linux/audio/README.md) · [POPS.md](linux/audio/POPS.md) · [SUSPEND.md](linux/audio/SUSPEND.md) |
 | `linux/camera/` | libcamera 0.7.0 rear-camera autofocus & lens-power patches, build scripts, and power A/B | [linux/camera/README.md](linux/camera/README.md) |
@@ -93,7 +93,7 @@ Downstream personal companion repository to [tb323fu-linux](https://github.com/j
 
 | Path | Description | Docs |
 |---|---|---|
-| `linux/carplay/` | LIVI (up to 10.5.0) wireless CarPlay / Android Auto integration and `aptest/` offline hotspot tools (no MFi auth component) | [linux/carplay/README.md](linux/carplay/README.md) |
+| `linux/carplay/` | LIVI (up to 10.6.0) wireless CarPlay / Android Auto integration and `aptest/` offline hotspot tools (no MFi auth component) | [linux/carplay/README.md](linux/carplay/README.md) |
 
 ---
 

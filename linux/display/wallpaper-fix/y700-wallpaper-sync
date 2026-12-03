@@ -1,0 +1,187 @@
+#!/bin/sh
+# y700-wallpaper-sync [--check | --remove]: workaround for KDE Bug 527150 (plasma-workspace 6.6.x, fixed upstream in
+# Plasma 6.8.2 commit 2cbeb4f9f0fe8e912a65d3420e27f9c0c17fa8e2).
+#
+# In Plasma 6.6, org.kde.image / org.kde.slideshow use TransientImage, which reloads whenever StackView.replace()
+# resizes it (e.g. fractional scale 1.9 + screen rotation or panel layout change). ImageStackView.qml checked
+# `if (pendingImage.status !== Image.Ready)` AFTER `view.replace(...)`, treating the transient Image.Loading state as
+# a failure and calling mediaProxy.useSingleImageDefaults() (replacing the user's wallpaper in-memory with KDE's
+# default Next wallpaper until plasmashell restarts).
+#
+# Installs a full user-level KPackage copy under ~<uid 1000>/.local/share/plasma/wallpapers/org.kde.{image,slideshow}
+# (no symlinks pointing outside the package root: KF6 KPackage rejects those as path traversal) with the 3-line
+# upstream patch applied to contents/ui/ImageStackView.qml. Automatically removes the user copy once the system
+# package already includes the upstream fix (run from /etc/apt/apt.conf.d/80y700-wallpaper-fix after dpkg runs).
+set -eu
+export LC_ALL=C
+
+PKGS="org.kde.image org.kde.slideshow"
+MARKER=".y700-wallpaper-fix"
+U=$(getent passwd 1000 | cut -d: -f1)
+H=$(getent passwd 1000 | cut -d: -f6)
+[ -n "$U" ] && [ -d "$H" ] || { echo "WALLPAPER_STALE: no desktop user (uid 1000)"; exit 1; }
+P="$H/.local/share/plasma/wallpapers"
+
+ours() { [ -f "$1/$MARKER" ]; }
+
+# Returns 0 if system ImageStackView.qml still has the unpatched Bug 527150 code, 1 if already fixed upstream.
+needs_patch() {
+    python3 - "$1" <<'PY'
+import pathlib, sys
+s = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8")
+old = """        view.replace(pendingImage, {}, QQC2.StackView.Transition);
+
+        wallpaperInterface.loading = false;
+
+        if (pendingImage.status !== Image.Ready) {
+            mediaProxy.useSingleImageDefaults();
+        }"""
+sys.exit(0 if old in s else 1)
+PY
+}
+
+apply_patch() {
+    python3 - "$1" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+s = p.read_text(encoding="utf-8")
+old = """        view.replace(pendingImage, {}, QQC2.StackView.Transition);
+
+        wallpaperInterface.loading = false;
+
+        if (pendingImage.status !== Image.Ready) {
+            mediaProxy.useSingleImageDefaults();
+        }"""
+new = """        // KDE Bug 527150 (upstream plasma-workspace 2cbeb4f9): view.replace can send pendingImage.status
+        // from Ready to Loading because TransientImage reloads whenever it is resized.
+        const imageStatus = pendingImage.status;
+        view.replace(pendingImage, {}, QQC2.StackView.Transition);
+
+        wallpaperInterface.loading = false;
+
+        if (imageStatus === Image.Error) {
+            mediaProxy.useSingleImageDefaults();
+        }"""
+if old not in s:
+    sys.stderr.write(f"patch target not found in {p}\n")
+    sys.exit(1)
+p.write_text(s.replace(old, new, 1), encoding="utf-8")
+PY
+}
+
+build() {
+    # build SRC DEST
+    mkdir -p "$2"
+    cp -a "$1/." "$2/"
+    apply_patch "$2/contents/ui/ImageStackView.qml"
+    printf 'kde-bug-527150\n' > "$2/$MARKER"
+}
+
+sig() {
+    ( cd "$1" && find . -type f -exec sha256sum {} + | sort -k2 )
+}
+
+case "${1:-}" in
+--check)
+    status="WALLPAPER_OK"
+    any_needed=0
+    for pkg in $PKGS; do
+        S="/usr/share/plasma/wallpapers/$pkg"
+        D="$P/$pkg"
+        Q="$S/contents/ui/ImageStackView.qml"
+        [ -f "$Q" ] || continue
+        if ! needs_patch "$Q"; then
+            if [ -e "$D" ] && ours "$D"; then
+                echo "WALLPAPER_STALE: $pkg fixed upstream, run y700-wallpaper-sync to retire override"
+                exit 0
+            fi
+            continue
+        fi
+        any_needed=1
+        if [ ! -e "$D" ]; then
+            echo "WALLPAPER_STALE: missing user override for $pkg (run y700-wallpaper-sync)"
+            exit 0
+        fi
+        if ! ours "$D"; then
+            echo "WALLPAPER_FOREIGN: $D was not created by y700-wallpaper-sync"
+            exit 0
+        fi
+        T=$(mktemp -d)
+        build "$S" "$T/c"
+        s_want=$(sig "$T/c")
+        s_have=$(sig "$D")
+        rm -rf "$T"
+        if [ "$s_want" != "$s_have" ]; then
+            echo "WALLPAPER_STALE: $pkg copy differs from system package + patch (run y700-wallpaper-sync)"
+            exit 0
+        fi
+    done
+    if [ "$any_needed" = 0 ]; then
+        echo "WALLPAPER_UPSTREAM_FIXED"
+    else
+        echo "$status"
+    fi
+    ;;
+--remove)
+    for pkg in $PKGS; do
+        D="$P/$pkg"
+        if [ -e "$D" ]; then
+            ours "$D" || { echo "REFUSED: $D was not created by y700-wallpaper-sync" >&2; exit 1; }
+            rm -rf "$D"
+        fi
+    done
+    echo "REMOVED"
+    ;;
+"")
+    changed=0
+    any_needed=0
+    for pkg in $PKGS; do
+        S="/usr/share/plasma/wallpapers/$pkg"
+        D="$P/$pkg"
+        Q="$S/contents/ui/ImageStackView.qml"
+        [ -f "$Q" ] || continue
+        if ! needs_patch "$Q"; then
+            if [ -e "$D" ] && ours "$D"; then
+                rm -rf "$D"
+                changed=1
+            fi
+            continue
+        fi
+        any_needed=1
+        if [ -e "$D" ] && ! ours "$D"; then
+            echo "REFUSED: $D was not created by y700-wallpaper-sync" >&2
+            exit 1
+        fi
+        for dir in "$H/.local" "$H/.local/share" "$H/.local/share/plasma" "$P"; do
+            [ -d "$dir" ] || { mkdir "$dir"; chown "$U:$U" "$dir"; }
+        done
+        N="$D.new.$$"
+        rm -rf "$N"
+        build "$S" "$N"
+        if [ -e "$D" ] && [ "$(sig "$N")" = "$(sig "$D")" ]; then
+            rm -rf "$N"
+            continue
+        fi
+        chown -R "$U:$U" "$N"
+        if [ -e "$D" ]; then
+            mv "$D" "$D.old.$$"
+            mv "$N" "$D"
+            rm -rf "$D.old.$$"
+        else
+            mv "$N" "$D"
+        fi
+        changed=1
+    done
+    if [ "$any_needed" = 0 ]; then
+        echo "SYNC_UPSTREAM_FIXED"
+    elif [ "$changed" = 1 ]; then
+        echo "SYNC_OK"
+    else
+        echo "SYNC_SAME"
+    fi
+    ;;
+*)
+    echo "usage: y700-wallpaper-sync [--check | --remove]" >&2
+    exit 2
+    ;;
+esac
